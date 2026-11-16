@@ -5,6 +5,7 @@ from sqdtoolz.Experiments.Experimental.ExpZIQASMDataViewer import ExpZIQASMDataV
 from sqdtoolz.Utilities.DataDensityMatrix import DataDensityMatrix
 from sqdtoolz.HAL.ZI.QuantumElements import TunableTransmonCouplerFixed
 
+#TODO: Investigate why this breaks the pattern?! Why isn't this just using _run and _post_process?!
 class ExpZIBellStateFidelity(ExpZIqubit):   
     def __init__(self, name, expt_config, hal_QPU, qubit_ids, **kwargs):
 
@@ -17,8 +18,6 @@ class ExpZIBellStateFidelity(ExpZIqubit):
 
         self._dont_show_plot = kwargs.pop('dont_show_plot', False)
         self._update_coupler = kwargs.pop('update', True)
-        self._readout_correction = kwargs.pop('readout_correction', 'ge')
-        assert self._readout_correction in ['ge', 'gef', None], "Provide readout_correction as 'ge', 'gef' or None."
 
         self._q1_object = self._hal_QPU.get_qubit_obj(qubit_ids[0])
         self._q2_object = self._hal_QPU.get_qubit_obj(qubit_ids[1])
@@ -30,7 +29,7 @@ class ExpZIBellStateFidelity(ExpZIqubit):
 
         state_prep = """reset q[0];
 reset q[1];
-h q[0];
+h q[0]; 
 h q[1];
 cz q[0], q[1];
 h q[1];
@@ -41,6 +40,12 @@ h q[1];
         self._file_path = None
         self._purity = None
         self._fidelity = None
+
+        #TODO: Delete this if the top TODO is resolved to change it as recommended...
+        self._file_path_args = {}
+        if 'temp_parent_folder' in kwargs:
+            self._file_path_args = {'temp_parent_folder':kwargs.pop('temp_parent_folder')}
+
         
     def run(self, lab):
         all_qubits = [i[0][0] for i in self._hal_QPU._qubits]
@@ -50,25 +55,25 @@ h q[1];
         exp.set_qubit_reg_to_ZI_mappings({('q',0): self._qubit_ids[1],('q',1): self._qubit_ids[0]})
         assert len(qregs) <= len(self._qubit_ids), f"The QASM script needs {len(qregs)} while only {len(self._qubit_ids)} qubits have been specified."
 
-        lab.run_single(exp, override_ACQ_params={'AcquisitionMode': 'DISCRIMINATION', 'AveragingOrder': 'SingleShot'})
+        #TODO: Delete **self._file_path_args if the top TODO is resolved to change it as recommended...
+        lab.run_single(exp, override_ACQ_params={'AcquisitionMode': 'DISCRIMINATION', 'AveragingOrder': 'SingleShot'}, raw_pulse_sheet_duration=1e-3, **self._file_path_args)
         self._file_path = exp._file_path
 
-    def post_process(self, use_abs_phase=False, readout_correction=None):
-        if readout_correction != None:
-            self._readout_correction = readout_correction
+    def post_process(self, use_abs_phase=False, readout_correction=True, plot='3d'):
+        # if readout_correction != None:
+        #     self._readout_correction = readout_correction
+
+        #TODO: need to check this for the new readout configs
 
         ledv = ExpZIQASMDataViewer(self._file_path)
         ledv.get_inner_slicing_vars()
         #
-        if self._readout_correction is not None and self._q1_object.CorrectionMatrix[self._readout_correction] is not None and self._q2_object.CorrectionMatrix[self._readout_correction] is not None:
-            leRho = DataDensityMatrix.fromDataViewer(ledv, readout_correction_matrices=[self._q1_object.CorrectionMatrix[self._readout_correction], self._q2_object.CorrectionMatrix[self._readout_correction]])
-        elif self._readout_correction is not None:
-            print("Unable to apply readout correction as CorrectionMatrix was not found in qubit attributes. Please check the selected correction matrix (i.e. 'ge' or 'gef') is present. Continuing without readout correction.")
-            leRho = DataDensityMatrix.fromDataViewer(ledv)
-        else:
-            leRho = DataDensityMatrix.fromDataViewer(ledv)
+        leRho = DataDensityMatrix.fromDataViewer(ledv, use_readout_correction=readout_correction)
         self._fidelity = leRho.get_fidelity_pure_state([1,0,0,1])*100
-        leRho.plot3D([1,0,0,1], use_abs_phase=use_abs_phase, extra_title=f' - {self._qubit_ids[0]}{self._qubit_ids[1]}: $F={self._fidelity:.4f}$', save_path=self._file_path + 'BellState.png')
+        if plot.lower()=='3d':
+            leRho.plot3D([1,0,0,1], use_abs_phase=use_abs_phase, extra_title=f', $F={self._fidelity:.4f}$', save_path=self._file_path + 'BellState.png')
+        elif plot.lower()=='2d':
+            leRho.plot2D([1,0,0,1], use_abs_phase=use_abs_phase, extra_title=f', $F={self._fidelity:.4f}$', save_path=self._file_path + 'BellState.png')
         self._purity = leRho.get_purity() 
         if self._update_coupler:
             cpl = self._hal_QPU.get_coupler_obj_from_qubits(self._qubit_ids[0], self._qubit_ids[1], TunableTransmonCouplerFixed)

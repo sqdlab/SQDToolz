@@ -53,6 +53,10 @@ class ExpZIPhaseCompensation2Q(Experiment):
         assert stationary_qubit is not None, "Stationary qubit not found (matching signal 'drive_comp_stationary')."
         self._stationary_qubit = stationary_qubit
 
+        self._file_path_args = {}
+        if 'temp_parent_folder' in kwargs:
+            self._file_path_args = {'temp_parent_folder':kwargs.pop('temp_parent_folder')}
+
         self._kwargs = kwargs
         self.data = {}
 
@@ -60,6 +64,16 @@ class ExpZIPhaseCompensation2Q(Experiment):
         main_qubit = self._main_qubit
         aux_qubit = self._aux_qubit
         stationary_qubit = self._stationary_qubit
+
+        # check parameters
+        acq_changed = False
+        if self._expt_config._hal_ACQ.AveragingOrder != "SingleShot" or self._expt_config._hal_ACQ.AcquisitionMode != "DISCRIMINATION":
+            prev_averaging = self._expt_config._hal_ACQ.AveragingOrder
+            prev_order = self._expt_config._hal_ACQ.AcquisitionMode
+            print(f"WARNING: changing AveragingOrder='SingleShot' and AcquisitionMode='DISCRIMINATION'.")
+            self._expt_config._hal_ACQ.AveragingOrder = 'SingleShot'
+            self._expt_config._hal_ACQ.AcquisitionMode = 'DISCRIMINATION'
+            acq_changed = True
         
         lab.group_open(self._name)
         print(f"Sweeping phase compensation on {main_qubit} (main)...")
@@ -70,7 +84,7 @@ class ExpZIPhaseCompensation2Q(Experiment):
                         main_or_aux='main',
                         **self._kwargs
                         )
-        lab.run_single(exp_main, **self._kwargs)
+        lab.run_single(exp_main, raw_pulse_sheet_duration=1e-3, **self._kwargs, **self._file_path_args)
         #
         data_main = exp_main.retrieve_last_dataset(main_qubit)
         self.data['main_shots'] = data_main.get_numpy_array()[:,:,0]
@@ -87,7 +101,8 @@ class ExpZIPhaseCompensation2Q(Experiment):
                             main_or_aux='aux',
                             **self._kwargs
                             )
-            lab.run_single(exp_aux, **self._kwargs)
+            # self._kwargs['override_ACQ_params'] = {'AveragingOrder': "SingleShot", 'AcquisitionMode': "DISCRIMINATION"}
+            lab.run_single(exp_aux, raw_pulse_sheet_duration=1e-3, **self._kwargs, **self._file_path_args)
             #
             data_aux = exp_aux.retrieve_last_dataset(aux_qubit)
             self.data['aux_shots'] = data_aux.get_numpy_array()[:,:,0]
@@ -95,14 +110,14 @@ class ExpZIPhaseCompensation2Q(Experiment):
 
         # stationary qubit
         print(f"Sweeping phase compensation on {stationary_qubit} (stationary)...")
-        self.cur_coupler_obj.CompZAngle = None
+        self.cur_coupler_obj.CompZAngleStationary = None
         exp_stationary = ExpZIqubit(f'PhaseComp_{self.cur_coupler_obj.Name}_{main_qubit}_Stationary', self._expt_config, phase_compensation_cz, self._hal_QPU, self._all_qubits, 
                         rz_angles=self._angles, 
                         coupler_name=self._coupler_name,
                         main_or_aux='stationary',
                         **self._kwargs
                         )
-        lab.run_single(exp_stationary, **self._kwargs)
+        lab.run_single(exp_stationary, raw_pulse_sheet_duration=1e-3, **self._kwargs, **self._file_path_args)
         #
         data_stationary = exp_stationary.retrieve_last_dataset(stationary_qubit)
         self.data['stationary_shots'] = data_stationary.get_numpy_array()[:,:,0]
@@ -110,7 +125,10 @@ class ExpZIPhaseCompensation2Q(Experiment):
         
         lab.group_close()
         self._file_path = str(Path(exp_main._file_path).parent)
-        
+
+        if acq_changed:
+            self._expt_config._hal_ACQ.AveragingOrder = prev_averaging
+            self._expt_config._hal_ACQ.AcquisitionMode = prev_order
 
     def post_process(self):
         fit_angles = ExpZIPhaseCompensation2Q.plot_fitted_data(self.data, main_qubit_id=self._main_qubit, coupler_id=self._coupler_name, aux_qubit_id=self._aux_qubit, stationary_qubit_id=self._stationary_qubit, save_path=self._file_path)

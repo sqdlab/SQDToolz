@@ -45,6 +45,7 @@ class ExpZIDispersive(ExpZIqubit):
                 #
                 pwr = self._hal_QPU.get_qubit_obj(qubit).ReadoutLineAttenuation_dB
                 #
+                chi = 0
                 if self._fit_type == "Circlefit":
                     g_dpkt = ResonatorPowerSweep.single_circlefit(g_data_x, g_data_i, g_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
                     e_dpkt = ResonatorPowerSweep.single_circlefit(e_data_x, e_data_i, e_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
@@ -77,9 +78,9 @@ class ExpZIDispersive(ExpZIqubit):
                     # print(f"Estimate thermal photons: {solution}")
                 if self._update_params:
                     cur_qubit = self._hal_QPU.get_qubit_obj(qubit)
-                    if target_f:
-                        cur_qubit.ReadoutFrequency = target_f
-                    if e_dpkt and g_dpkt:
+                    # if target_f:
+                    #     cur_qubit.ReadoutFrequency 
+                    if chi != 0:
                         cur_qubit.ChiGE = chi
                     if self._calc_thermal_photons:
                         cur_qubit.ReadoutKappa = kappa
@@ -89,14 +90,12 @@ class ExpZIDispersive(ExpZIqubit):
                     fig.set_figwidth(15)
                     ax.plot(g_data_x*1e-9, g_data_y, 'x', c='tab:blue')
                     ax.plot(e_data_x*1e-9, e_data_y, 'x', c='tab:orange')                
-                    if self._fit_type=='Circlefit':
-                        if e_dpkt and g_dpkt:
-                            ax.plot(g_data_x*1e-9, np.absolute(g_dpkt['fit_data']), label=f"g ({g_dpkt['fr']*1e-9:.6f} GHz)", c='tab:blue', alpha=1)
-                            ax.plot(e_data_x*1e-9, np.absolute(e_dpkt['fit_data']), label=f"e ({e_dpkt['fr']*1e-9:.6f} GHz)", c='tab:orange', alpha=1)
-                            if self._fit_type == 'Circlefit':
-                                ax.axvline(g_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:blue')
-                                ax.axvline(e_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:orange')
-                    elif self._fit_type == "Minimum":
+                    if (self._fit_type == 'Circlefit') and (e_dpkt and g_dpkt):
+                        ax.plot(g_data_x*1e-9, np.absolute(g_dpkt['fit_data']), label=f"g ({g_dpkt['fr']*1e-9:.4f} GHz)", c='tab:blue', alpha=1)
+                        ax.plot(e_data_x*1e-9, np.absolute(e_dpkt['fit_data']), label=f"e ({e_dpkt['fr']*1e-9:.4f} GHz)", c='tab:orange', alpha=1)
+                        ax.axvline(g_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:blue')
+                        ax.axvline(e_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:orange')
+                    if self._fit_type == "Minimum":
                         ax.axvline(g_min_f*1e-9, lw=2, ls='dashed', c='tab:blue', alpha=1)
                         ax.axvline(e_min_f*1e-9, lw=2, ls='dashed', c='tab:orange', alpha=1)
                     if chi != 0:

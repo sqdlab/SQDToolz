@@ -24,7 +24,7 @@ class ExpZISingleQubitTuneup:
         
         self._qubit = self._qpu.get_qubit_obj(self._qubit_id)
 
-        self._qubit_spec_LO_power = kwargs.pop('qubit_spec_LO_power', -20)
+        self._qubit_spec_LO_power = kwargs.pop('qubit_spec_LO_power', -25)
         self._qubit_time_domain_LO_power = kwargs.pop('qubit_time_domain_LO_power', 10)
 
         self._res_trough = kwargs.pop('res_is_trough', True)
@@ -108,6 +108,10 @@ class ExpZISingleQubitTuneup:
         self._threshold_X = kwargs.get('X_gate_threshold', 0.01)
         self._threshold_Xon2 = kwargs.get('Xon2_gate_threshold', 0.01)
 
+        self._file_path_args = {}
+        if 'temp_parent_folder' in kwargs:
+            self._file_path_args = {'temp_parent_folder':kwargs.pop('temp_parent_folder')}
+
         self._kwargs = kwargs
 
     def run(self, lab):
@@ -121,7 +125,7 @@ class ExpZISingleQubitTuneup:
         #
         if not self._flux_range is None:
             exp = ExpZIResFluxSweep(f'res_flux_sweep_{self._qubit_id}', self._expt_config, self._qpu, self._qubit_id,  frequencies=self._res_freq_range, flux_range=self._flux_range, is_trough=self._res_trough, dont_show_plot=not self._individual_plots)
-            lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+            lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
             exp.update_qubit()
             #
             leData = exp.retrieve_last_aux_dataset(self._qubit_id)
@@ -140,7 +144,7 @@ class ExpZISingleQubitTuneup:
         else:
             ax = fig.add_subplot(gs[0:2, 0])
         exp = ExpZIRes(f'res_spec_{self._qubit_id}', self._expt_config, self._qpu, self._qubit_id, frequencies=self._res_freq_range, is_trough=self._res_trough, fit_type="Default", dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         assert self._qubit.ReadoutFrequency < np.max(self._res_freq_range) and self._qubit.ReadoutFrequency > np.min(self._res_freq_range), "The fitted readout frequency was outside the scanned frequency range."
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
@@ -161,9 +165,9 @@ class ExpZISingleQubitTuneup:
         #TODO: Second -30dBm smaller spanned qubit spec.
         self._qubit.DrivePower = self._qubit_spec_LO_power
         exp = ExpZIQubitSpec(f'qubit_spec_{self._qubit_id}', self._expt_config, self._qpu, self._qubit_id,
-                             is_trough = not self._res_trough,  #TODO: Think about whether this is true in general...
+                             is_trough = self._kwargs.pop("qubit_trough", False),
                              frequencies=[self._qubit_freq_range], ZI_plot=self._individual_plots, update=self._update_live, dont_plot=True, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[0:2, 1]); ax.grid()
@@ -185,9 +189,9 @@ class ExpZISingleQubitTuneup:
         self._qubit.DriveGEAmplitudeX = 1.0
         self._qubit.DriveGEAmplitudeXon2 = 0.5  
         exp = ExpZIRabi(f'rabi_pre_cal_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], amplitudes=[self._rabi_ampls], update=self._update_live, ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots, use_cal_traces=False)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         exp = ExpZIRabi(f'rabi_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], amplitudes=[self._rabi_ampls], update=self._update_live, ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[2, :])
@@ -196,6 +200,7 @@ class ExpZISingleQubitTuneup:
         data_x = leData.param_vals[0]
         ExpZIRabi.plot_fitted_results(ax, data_x, fitted_data['amplitude_raw'], fitted_data, True)
         sigFigs = 4
+        assert fitted_data['amp_X'], "Tuneup failed: could not fit Rabi. Please inspect and try again."
         ax.set_title(f"Rabi amplitudes: X={fitted_data['amp_X']:.{sigFigs}g}, X/2={fitted_data['amp_Xon2']:.{sigFigs}g}")
         ##############################
         #
@@ -203,7 +208,7 @@ class ExpZISingleQubitTuneup:
         #
         #Fast
         exp = ExpZIRamsey(f'ramsey_fast_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], delays=[self._ramsey_fast_times], detunings=[self._ramsey_fast_detuning], ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[3, 0])
@@ -217,7 +222,7 @@ class ExpZISingleQubitTuneup:
         #
         #Slow
         exp = ExpZIRamsey(f'ramsey_slow_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], delays=[self._ramsey_slow_times], detunings=[self._ramsey_slow_detuning], ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[3, 1])
@@ -233,7 +238,7 @@ class ExpZISingleQubitTuneup:
         #T1
         #
         exp = ExpZIT1(f'T1_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], delays=[self._t1_times], ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[4, :])
@@ -263,7 +268,7 @@ class ExpZISingleQubitTuneup:
         print("Re-tuning Ramsey...")
         prev = self._qubit.DriveGE
         exp = ExpZIRamsey(f'ramsey_fine_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], delays=[self._ramsey_fine_times], detunings=[self._ramsey_fine_detuning], ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
         #
         leData = exp.retrieve_last_aux_dataset(self._qubit_id)
         ax = fig.add_subplot(gs[0, 0:3])
@@ -294,15 +299,15 @@ class ExpZISingleQubitTuneup:
                 self._qubit.DriveGEPulse['function'] = 'drag'
                 prev_pulse = None
             exp = ExpZIDragScaling(f'drag_scaling_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], q_scalings=[self._q_scalings], update=self._update_live, ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-            lab.run_single(exp)
+            lab.run_single(exp, **self._file_path_args)
             best_q = ExpZIDragScaling.plot_fitted_results(ax, exp._data['beta'], exp._data)
 
             # fine tuning...
             # print("\nCalibrating Drag pulses (fine)...")
             self._expt_config._hal_ACQ.NumRepetitions = self._kwargs.get('num_repetitions_fine', 1024*4); self._expt_config.commit()
-            q_scalings_fine = np.linspace(-0.01, 0.01, 15) + best_q
+            q_scalings_fine = np.linspace(-0.02, 0.02, 15) + best_q
             exp = ExpZIDragScaling(f'drag_scaling_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], q_scalings=[q_scalings_fine], update=self._update_live, ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-            lab.run_single(exp)
+            lab.run_single(exp, **self._file_path_args)
             ax.clear()
             ExpZIDragScaling.plot_fitted_results(ax, exp._data['beta'], exp._data)
 
@@ -324,7 +329,7 @@ class ExpZISingleQubitTuneup:
         # print("\nRe-tuning Rabi...")
         # self._expt_config._hal_ACQ.NumRepetitions = num_reps; self._expt_config.commit()
         # exp = ExpZIRabi(f'rabi_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], amplitudes=[self._rabi_ampls], update=self._update_live, ZI_plot=self._individual_plots, dont_show_plot=not self._individual_plots)
-        # lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages)
+        # lab.run_single(exp, disable_ZI_logging=not self._enable_ZI_log_messages, **self._file_path_args)
 
         ##############################
         # 
@@ -334,7 +339,6 @@ class ExpZISingleQubitTuneup:
         print("\nCalibrating X Gates...")
         max_iterations = self._kwargs.get('max_calibX_iterations', 10)
         exp = None
-        prev_angle = None
         angle_best = None
         drive_ge_best = self._qubit.DriveGEAmplitudeX
         prev = self._qubit.DriveGEAmplitudeX # save original value
@@ -342,7 +346,7 @@ class ExpZISingleQubitTuneup:
         exp = ExpZICalibX(f'CalibX_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], calib_denominator=1, only_every_n=self._only_every_n_short, num_gates=self._num_gates_calibX_short, dont_show_plot=not self._individual_plots)
         for iter in range(max_iterations):
             # run iteration
-            lab.run_single(exp, skip_timing_diagrams=True)
+            lab.run_single(exp, skip_timing_diagrams=True, **self._file_path_args)
 
             if iter == 0:
                 # plot first iteration
@@ -352,42 +356,36 @@ class ExpZISingleQubitTuneup:
             cur_angle = exp._fit_data[0]['data']['angle']
             # print(f"Iteration {iter}: {cur_angle:.6f} degrees")
 
+            # track the best *measured* amplitude
+            improved = angle_best is None or abs(180 - cur_angle) < abs(180 - angle_best)
+            if improved:
+                angle_best = cur_angle
+                drive_ge_best = self._qubit.DriveGEAmplitudeX
+
             # exit if current angle is below threshold
             if abs(180 - cur_angle) < self._threshold_X:
-                angle_best = cur_angle
-                drive_ge_best = self._qubit.DriveGEAmplitudeX
                 print(f"Threshold reached on X gate after {iter} iterations: err = {abs(180 - cur_angle):.6f} < {self._threshold_X} ")
                 break
-            # if this iteration was worse than the previous, reinstantiate the previous DriveGEAmplitudeX and try again
-            elif prev_angle is not None and abs(180-cur_angle) > abs(180-prev_angle):
-                print(f"Iteration {iter}: setting updated amplitude to previous")
+            # final iteration: restore best measured amplitude and exit (never leave an unmeasured amplitude)
+            if iter == max_iterations - 1:
                 self._qubit.DriveGEAmplitudeX = drive_ge_best
-                # still try another update (we can revert if it's worse)
-                reverse_parity = not self._reverse_parity_calibX if iter % 2 == 0 else self._reverse_parity_calibX
-                exp.update_qubits(reverse_parity=reverse_parity)
-                if self._qubit.DriveGEAmplitudeX > 1:
-                    self._qubit.DriveGEAmplitudeX = 1
-            # print exit message if final iteration
-            elif iter == max_iterations - 1:
-                self._qubit.DriveGEAmplitudeX = drive_ge_best
-                print(f"WARNING: X gate unable to reach threshold, exiting with {angle_best:.6f} degree X gate.")
-            # otherwise, update the angle and try again
-            else:
-                print(f"Iteration {iter}: gate improved, updating to {cur_angle:.6f} ")
-                drive_ge_best = self._qubit.DriveGEAmplitudeX
-                reverse_parity = self._reverse_parity_calibX
-                if iter % 2 == 0:
-                    reverse_parity = not reverse_parity
-                exp.update_qubits(reverse_parity=reverse_parity)
-                angle_best = cur_angle
-                prev_angle = cur_angle
+                print(f"WARNING: X gate unable to reach threshold after {iter} iterations, exiting with {angle_best:.6f} degree X gate.")
+                break
 
-                # safety check if amplitude goes over 1
-                if self._qubit.DriveGEAmplitudeX > 1:
-                    self._qubit.DriveGEAmplitudeX = 1
+            # if improved:
+            #     print(f"Iteration {iter}: gate improved, updating to {cur_angle:.6f} ")
+            # else:
+            #     print(f"Iteration {iter}: worse than best ({angle_best:.6f}), updating from current measurement")
+            # update from the amplitude that was actually measured
+            reverse_parity = not self._reverse_parity_calibX if iter % 2 == 0 else self._reverse_parity_calibX
+            exp.update_qubits(reverse_parity=reverse_parity)
+
+            # safety check if amplitude goes over 1
+            if self._qubit.DriveGEAmplitudeX > 1:
+                self._qubit.DriveGEAmplitudeX = 1
 
         # final check
-        lab.run_single(exp, skip_timing_diagrams=True)
+        lab.run_single(exp, skip_timing_diagrams=True, **self._file_path_args)
         ax2 = fig.add_subplot(gs[2, 1:3])
         ax2.clear()
         ExpZICalibX.plot_fitted_results(ax2, exp._fit_data[0]['data'], 'Final outcome ' + exp._fit_data[0]['qubit_name'])
@@ -407,7 +405,6 @@ class ExpZISingleQubitTuneup:
         print("\nCalibrating X/2 Gates...")
         max_iterations = self._kwargs.get('max_calibX_iterations', 10)
         exp = None
-        prev_angle = None
         angle_best = None
         drive_geOn2_best = self._qubit.DriveGEAmplitudeXon2
         prev = self._qubit.DriveGEAmplitudeXon2 # save original value
@@ -415,7 +412,7 @@ class ExpZISingleQubitTuneup:
         exp = ExpZICalibX(f'CalibXon2_{self._qubit_id}', self._expt_config, self._qpu, [self._qubit_id], calib_denominator=2, only_every_n=self._only_every_n_short, num_gates=self._num_gates_calibX_short, dont_show_plot=not self._individual_plots)
         for iter in range(max_iterations):
             # run iteration
-            lab.run_single(exp, skip_timing_diagrams=True)
+            lab.run_single(exp, skip_timing_diagrams=True, **self._file_path_args)
 
             if iter == 0:
                 # plot first iteration
@@ -425,50 +422,42 @@ class ExpZISingleQubitTuneup:
             cur_angle = exp._fit_data[0]['data']['angle']
             print(f"Iteration {iter}: {cur_angle:.6f} degrees")
 
+            # track the best *measured* amplitude
+            improved = angle_best is None or abs(90 - cur_angle) < abs(90 - angle_best)
+            if improved:
+                angle_best = cur_angle
+                drive_geOn2_best = self._qubit.DriveGEAmplitudeXon2
+
             # exit if current angle is below threshold
             if abs(90 - cur_angle) < self._threshold_Xon2:
-                angle_best = cur_angle
-                drive_geOn2_best = self._qubit.DriveGEAmplitudeXon2
                 print(f"Threshold reached on X/2 gate after {iter} iterations: err = {abs(90 - cur_angle):.6f} < {self._threshold_Xon2} ")
                 break
-            # if this iteration was worse than the previous, reinstantiate the previous DriveGEAmplitudeXon2 and try again
-            elif prev_angle is not None and abs(90-cur_angle) > abs(90-prev_angle):
-                print(f"Iteration {iter}: setting updated amplitude to previous")
+            # final iteration: restore best measured amplitude and exit (never leave an unmeasured amplitude)
+            if iter == max_iterations - 1:
                 self._qubit.DriveGEAmplitudeXon2 = drive_geOn2_best
-                # still try another update (we can revert if it's worse)
-                reverse_parity = not self._reverse_parity_calibX if iter % 2 == 0 else self._reverse_parity_calibX
-                exp.update_qubits(reverse_parity=reverse_parity)
-                if self._qubit.DriveGEAmplitudeXon2 > 1:
-                    self._qubit.DriveGEAmplitudeXon2 = 1
-            # print exit message if final iteration
-            elif iter == max_iterations - 1:
-                self._qubit.DriveGEAmplitudeXon2 = drive_geOn2_best
-                print(f"WARNING: Xon2 gate unable to reach threshold, exiting with {angle_best:.6f} degree X/2 gate.")
-            # otherwise, update the angle and try again
-            else:
-                print(f"Iteration {iter}: gate improved, updating to {cur_angle:.6f} ")
-                drive_geOn2_best = self._qubit.DriveGEAmplitudeXon2
-                reverse_parity = self._reverse_parity_calibX
-                if iter % 2 == 0:
-                    reverse_parity = not reverse_parity
-                exp.update_qubits(reverse_parity=reverse_parity)
-                angle_best = cur_angle
-                prev_angle = cur_angle
-                # safety check if amplitude goes over 1
-                if self._qubit.DriveGEAmplitudeXon2 > 1:
-                    self._qubit.DriveGEAmplitudeXon2 = 1
+                print(f"WARNING: Xon2 gate unable to reach threshold after {iter} iterations, exiting with {angle_best:.6f} degree X/2 gate.")
+                break
+
+            # if improved:
+            #     print(f"Iteration {iter}: gate improved, updating to {cur_angle:.6f} ")
+            # else:
+            #     print(f"Iteration {iter}: worse than best ({angle_best:.6f}), updating from current measurement")
+            # update from the amplitude that was actually measured
+            reverse_parity = not self._reverse_parity_calibX if iter % 2 == 0 else self._reverse_parity_calibX
+            exp.update_qubits(reverse_parity=reverse_parity)
+
+            # safety check if amplitude goes over 1
+            if self._qubit.DriveGEAmplitudeXon2 > 1:
+                self._qubit.DriveGEAmplitudeXon2 = 1
 
         # final check
-        lab.run_single(exp, skip_timing_diagrams=True)
+        lab.run_single(exp, skip_timing_diagrams=True, **self._file_path_args)
         ax2 = fig.add_subplot(gs[3, 1:3])
         ax2.clear()
         ExpZICalibX.plot_fitted_results(ax2, exp._fit_data[0]['data'], 'Final outcome ' + exp._fit_data[0]['qubit_name'])
 
         new = self._qubit.DriveGEAmplitudeXon2 # new updated value
         print(f"\tX/2 amplitude = {prev:.6g} -> {new:.6g}")
-
-        # if self._kwargs.get('assert_gate_calibration', False):
-        #     assert abs(90 - angle_best) < self._threshold_Xon2, f"Gate calibration did not pass error threshold: {abs(90 - angle_best):.6f} > {self._threshold_Xon2:.6f}."
 
         lab.group_close()
         fig.savefig(str(Path(exp._file_path).parent) + '/FinetuneOverview.png')

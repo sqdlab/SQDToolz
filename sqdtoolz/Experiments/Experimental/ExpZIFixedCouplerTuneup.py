@@ -24,15 +24,20 @@ class ExpZIFixedCouplerTuneup:
         self._individual_plots = kwargs.pop('individual_plots', False)
         self._update_live = kwargs.pop('update_params_live', True)
         self._enable_ZI_log_messages = kwargs.pop('enable_ZI_log_messages', False)
+        self._time_fit_type = kwargs.pop('time_fit_type', 'spline')
 
         cur_coupler = hal_QPU.get_coupler_obj_from_qubits(qubit_ids[0],qubit_ids[1], TunableTransmonCouplerFixed)
+
+        self._file_path_args = {}
+        if 'temp_parent_folder' in kwargs:
+            self._file_path_args = {'temp_parent_folder':kwargs.pop('temp_parent_folder')}
 
         if 'flux_amp_range' in kwargs:
             self._flux_amp_range = kwargs.pop('flux_amp_range')
             assert not 'flux_amp_span' in kwargs, "Do not supply 'flux_amp_span' if supplying 'flux_amp_range'"
             assert not 'flux_amp_points' in kwargs, "Do not supply 'flux_amp_points' if supplying 'flux_amp_range'"
         else:
-            amp_span = kwargs.pop('flux_amp_span', 0.05)
+            amp_span = kwargs.pop('flux_amp_span', 0.02)
             amp_points = kwargs.pop('flux_amp_points', 11)
             self._flux_amp_range = cur_coupler.Amplitude + np.linspace(-amp_span/2, amp_span/2, amp_points)
         if 'wait_times' in kwargs:
@@ -40,9 +45,19 @@ class ExpZIFixedCouplerTuneup:
             assert not 'wait_time_max' in kwargs, "Do not supply 'wait_time_max' if supplying 'wait_times'"
             assert not 'wait_time_points' in kwargs, "Do not supply 'wait_time_points' if supplying 'wait_times'"
         else:
-            max_wait_time = kwargs.pop('wait_time_max', 250e-9)
-            max_wait_points = kwargs.pop('wait_time_points', 30)
+            max_wait_time = kwargs.pop('wait_time_max', 150e-9)
+            max_wait_points = kwargs.pop('wait_time_points', 31)
             self._wait_times = np.linspace(1e-9,max_wait_time, max_wait_points)
+
+        if np.max(self._flux_amp_range) > 1.0:
+            new_flux_range = np.linspace(np.min(self._flux_amp_range), 1.0, amp_points)
+            print(f"WARNING: flux amplitude > 1, reducing maximum amplitude from {np.max(self._flux_amp_range):.2f} to 1.")
+            self._flux_amp_range = new_flux_range
+        elif np.min(self._flux_amp_range) < -1.0:
+            new_flux_range = np.linspace(-1.0, np.max(self._flux_amp_range), amp_points)
+            print(f"WARNING: flux amplitude < -1, increasing minimum amplitude from {np.min(self._flux_amp_range):.2f} to -1.")
+            self._flux_amp_range = new_flux_range
+        
 
     def run(self, lab):
         fig = plt.figure(figsize=(12, 7.5))
@@ -65,7 +80,8 @@ class ExpZIFixedCouplerTuneup:
         exp = ExpZIChevrons2QFixedCoupler(f'flux_pulse_{self._qubit_ids[0]}_{self._qubit_ids[1]}', self._expt_config, self._qpu, self._qubit_ids,
                                           amplitudes=self._flux_amp_range, wait_times=self._wait_times,
                                           single_shot=True, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp, raw_pulse_sheet_duration=1e-3)
+        # lab.run_single(exp, raw_pulse_sheet_duration=1e-3)
+        lab.run_single(exp, **self._file_path_args)
         #
         #
         fitted_data = np.load(exp._file_path + f'fitted_data.npy', allow_pickle=True).item()
@@ -101,7 +117,7 @@ class ExpZIFixedCouplerTuneup:
         exp2 = ExpZIChevrons2QFixedCoupler(f'flux_pulse_{self._qubit_ids[0]}_{self._qubit_ids[1]}_single', lab.CONFIG('ZI'), lab.HAL('QPU'), self._qubit_ids,
                                            amplitudes=np.array([exp.cur_coupler_obj.Amplitude]), wait_times=self._wait_times,
                                            single_shot=True, dont_show_plot=not self._individual_plots)
-        lab.run_single(exp2, raw_pulse_sheet_duration=1e-3)
+        lab.run_single(exp2, raw_pulse_sheet_duration=1e-3, **self._file_path_args)
         #
         fitted_data2 = np.load(exp2._file_path + f'fitted_data.npy', allow_pickle=True).item()
         leCounts = fitted_data2['pop_qubit_amps_times'][qubit_ind,state_ind][0] #Slice out the single amplitude...
@@ -118,15 +134,15 @@ class ExpZIFixedCouplerTuneup:
         # dPkt = dFit.get_fitted_plot(data_x*1e9,data_y, dontplot=True)
         # ax11.plot(data_x_fine, dFit.get_plot_data_from_dpkt(data_x_fine*1e9, dPkt))
         #Run a spline fit
-        leSpline = scipy.interpolate.CubicSpline(data_x , data_y)
+        leSpline = scipy.interpolate.make_smoothing_spline(data_x , data_y, lam=None)   #lam=None -> Finds smoothing parameter automatically via generalised cross-validation (GCV)?
         data_x_fine = np.linspace(np.min(data_x), np.max(data_x), data_x.size*3)
         ax11.plot(data_x_fine, leSpline(data_x_fine))
         #Use the spline fit to find the extremum
         cs_der = leSpline.derivative()
         cs_der2 = leSpline.derivative(2)
-        roots = cs_der.roots()
+        cs_der_pp = scipy.interpolate.PPoly.from_spline(cs_der)
         peaks_x = []
-        for r in roots:
+        for r in cs_der_pp.roots():
             if data_x_fine[0] <= r <= data_x_fine[-1]:
                 if cs_der2(r) < 0 and self._extremum_type=='max':
                     peaks_x.append(r)

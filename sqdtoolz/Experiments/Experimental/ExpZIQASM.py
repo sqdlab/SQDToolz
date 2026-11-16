@@ -32,12 +32,30 @@ class ExpZIQASM(ExpZIqubit):
         kwargs['coordinate_system'] = kwargs.get('coordinate_system', 'RH')
         assert kwargs['coordinate_system'] in ['LH', 'RH'], "The 'coordinate_system' must be either LH or RH for left/right handed."
 
+        #Figure out how many free RF readout tones are present
+        tempQ = self._hal_QPU.get_qubit_obj(qubit_ids[0])
+        avail_shfqcs = tempQ._instr_zi.get_shfqcs()
+        taken_shfqcs = {x:0 for x in avail_shfqcs}
+        shfqc_LOs = {}
+        for cur_qubit in qubit_ids:
+            cur_qubit_obj = self._hal_QPU.get_qubit_obj(cur_qubit)
+            cur_shfqc = cur_qubit_obj._zi_instr_phys_measure[0]
+            taken_shfqcs[cur_shfqc] += 1
+            if cur_shfqc in shfqc_LOs:
+                assert shfqc_LOs[cur_shfqc] == cur_qubit_obj.ReadoutLO, "The feedline Readout LOs on multiplexed qubits must all be the same."
+            shfqc_LOs[cur_shfqc] = cur_qubit_obj.ReadoutLO
+        kwargs['avail_aux_lines'] = tempQ._instr_zi.get_free_aux_readout_lines(taken_shfqcs)
+        for cur_aux_line in kwargs['avail_aux_lines']:
+            cur_shfqc = kwargs['avail_aux_lines'][cur_aux_line]['shfqc']
+            if cur_shfqc in shfqc_LOs:
+                kwargs['avail_aux_lines'][cur_aux_line]['f_LO'] = shfqc_LOs[cur_shfqc]
+
         assert (qasm_file_path!='') ^ (('qasm_string' in kwargs) and kwargs['qasm_string'] != ''), "Either supply the path to the QASM file ('qasm_file_path') or provide it as a string via the 'qasm_string' parameter."
         main_qasm = kwargs.pop('qasm_string', '')
         if main_qasm != '':
-            self._poqasm = ParserOpenQASM(qasm_file_path, kwargs.pop('source_dirs', []), measure_label='QMEAS', main_qasm=main_qasm)
+            self._poqasm = ParserOpenQASM(qasm_file_path, kwargs.pop('source_dirs', []), measure_label='QMEAS', total_physical_qubits=len(qubit_ids), main_qasm=main_qasm)
         else:
-            self._poqasm = ParserOpenQASM(qasm_file_path, kwargs.pop('source_dirs', []), measure_label='QMEAS')
+            self._poqasm = ParserOpenQASM(qasm_file_path, kwargs.pop('source_dirs', []), measure_label='QMEAS', total_physical_qubits=len(qubit_ids))
         self._final_qreg_phys_mapping = self._poqasm._qreg_phys_mapping #Copy over the default qreg to physical qubit mapping
 
         self._qregs = self._poqasm.get_qubit_registers()
@@ -78,18 +96,20 @@ class ExpZIQASM(ExpZIqubit):
 
         # leTable = self._poqasm.tabulate_schedule(self._leSchedule, qasm_qubit_params)
         # for m in range(len(self._leScheduleBlocks['commands'])):
-        self._poqasm.plot_schedule(self._leSchedule, qasm_qubit_params, file_path + 'compiled_qasm_schedule.html')
+        repetition_time = self._poqasm.plot_schedule(self._leSchedule, qasm_qubit_params, file_path + 'compiled_qasm_schedule.html')
 
         self._poqasm.check_ZI_compatibility(self._leSchedule, qasm_qubit_params, **kwargs)
+
+        kwargs['raw_pulse_sheet_duration'] = min(repetition_time*3.5, kwargs.get('raw_pulse_sheet_duration', 1e-3))
 
         #Store the script and the register/measurement mappings
         self._poqasm.save_main_script(file_path + 'main.qasm')
         json_data = {
             'declaredregs': self._poqasm._cregs,
-            'measuremaps': [{'creg':x[0], 'cindex':x[1], 'measureid':self._leSchedule['meas_store_ids'][x]} for x in self._leSchedule['meas_store_ids']]
+            'measuremaps': [{'creg':x[0], 'cindex':x[1], 'measureid':self._leSchedule['meas_store_ids'][x][0], 'qubit':leQubitNames[self._leSchedule['meas_store_ids'][x][1]]} for x in self._leSchedule['meas_store_ids']]
             }
         with open(file_path + 'measurement_mapping.json', 'w') as f:
-            json.dump(json_data, f)
+            json.dump(json_data, f, indent=4)
 
         #Because the output heavily depends on how the shaping of the measurement parameters, force the ACQ parameters to not be DEFAULT here...
         if 'override_ACQ_params' in kwargs:
@@ -118,7 +138,7 @@ class ExpZIQASM(ExpZIqubit):
             json.dump({'acq_type':acq_type, 'avg_type':avg_type, 'NumRepetitions':self._expt_config._hal_ACQ.NumRepetitions, 'Sweeps':[(x[0].Name, x[1].size) for x in sweep_vars]}, f)
         self.qasm_output = {}
         for cur_meas_output in self._leSchedule['meas_store_ids']:
-            cur_fileioread = self.retrieve_last_aux_dataset(self._leSchedule['meas_store_ids'][cur_meas_output])
+            cur_fileioread = self.retrieve_last_aux_dataset(self._leSchedule['meas_store_ids'][cur_meas_output][0])
             arr = cur_fileioread.get_numpy_array()
             if acq_type == 'DISCRIMINATION' and avg_type == 'SweepBeforeAverage':
                 self.qasm_output[cur_meas_output] = float(arr[0])

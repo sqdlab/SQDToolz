@@ -16,6 +16,7 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
         self._zi_instr_phys_drive = zi_instr_phys_drive
         self._zi_instr_phys_measure = zi_instr_phys_measure
         self._zi_instr_phys_acquire = zi_instr_phys_acquire
+        assert zi_instr_phys_measure[0] == zi_instr_phys_acquire[0], f"Why is the measure and acquire instruments even different for this qubit {qubit_name}?"
         self._zi_instr_phys_flux = zi_phys_flux
 
         allowed_qubit_types = ["TunableTransmonQubit"]
@@ -56,6 +57,8 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
             return getattr(self._zi_qubit.parameters, self._param_mappings[name])
         elif '_param_mappings_local' in self.__dict__ and name in self._param_mappings_local:
             return self._param_mappings_local[name]
+        elif '_param_mappings_custom' in self.__dict__ and name in self._param_mappings_custom:
+            return getattr(self._zi_qubit.parameters.custom, self._param_mappings_custom[name])
         else:
             raise AttributeError(f"The ZIQubit object does not have an attribute/property '{name}'")
 
@@ -71,15 +74,20 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
                     if self.ReadoutKernelType == 'optimal':
                         self._temp_readout_params['ReadoutKernelThresholds'] = self.ReadoutKernelThresholds
                         self._temp_readout_params['ReadoutKernelWeights'] = self.ReadoutKernelWeights
-                    self.ReadoutKernelThresholds = None
-                    self.ReadoutKernelWeights = None
+                    self.ReadoutKernelThresholds = []
+                    self.ReadoutKernelWeights = []
                     #An additional headache where it seems to leave behind a residual threshold that breaks due to validation checks...
                     self._instr_zi.device_setup.logical_signal_groups[self.Name].logical_signals['acquire'].calibration.threshold = None
                 elif value == 'optimal':
-                    if self.ReadoutKernelThresholds is None:
-                        self.ReadoutKernelThresholds = self._temp_readout_params.get('ReadoutKernelThresholds', None)
-                    if self.ReadoutKernelWeights is None:
-                        self.ReadoutKernelWeights = self._temp_readout_params.get('ReadoutKernelWeights', None)
+                    setattr(self._zi_qubit.parameters, self._param_mappings[name], value)
+                    if self.ReadoutKernelThresholds is None or len(self.ReadoutKernelThresholds) == 0:
+                        self.ReadoutKernelThresholds = self._temp_readout_params.get('ReadoutKernelThresholds', [])
+                    if self.ReadoutKernelWeights is None or len(self.ReadoutKernelWeights) == 0:
+                        self.ReadoutKernelWeights = self._temp_readout_params.get('ReadoutKernelWeights', [])
+            if name == 'ReadoutKernelThresholds' or name == 'ReadoutKernelWeights':
+                if self.ReadoutKernelType == 'default':
+                    self._temp_readout_params[name] = value
+                    return
             if name == 'FluxDC':
                 self._flux_dc = value
                 if self._zi_instr_phys_flux != "":
@@ -92,6 +100,8 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
             setattr(self._zi_qubit.parameters, self._param_mappings[name], value)
         elif '_param_mappings_local' in self.__dict__ and name in self._param_mappings_local:
             self._param_mappings_local[name] = value
+        elif '_param_mappings_custom' in self.__dict__ and name in self._param_mappings_custom:
+            setattr(self._zi_qubit.parameters.custom, self._param_mappings_custom[name], value)
         else:
             self.__dict__[name] = value
 
@@ -151,9 +161,9 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
                 'ReadoutQc': 1,
                 'ReadoutQl': 1,
                 'ReadoutKappa': 0,
-                'CorrectionMatrix': {}, 
+                'CorrectionMatrix': None, 
                 'ThermalPhotonNum': 0,
-                'ReadoutLineAttenuation_dB': -70, 
+                'ReadoutLineAttenuation_dB': -70,
                 'FluxConversionParams': None,
                 'QubitQiGE': 0,
                 'QubitQiEF': 0,
@@ -199,6 +209,14 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
                 'QubitSpecAmplitude': 'spectroscopy_amplitude',
                 'QubitSpecTime': 'spectroscopy_length'
             }
+            #There are custom parameters that need to be accessed from the DSL level - create them in runtime as opposed to modifying the main class...
+            self._param_mappings_custom = {
+                'FluxCompensationKernel': 'flux_compensation_kernel'
+            }
+            #
+            for cur_custom_param in self._param_mappings_custom:
+                #Put in custom so that the parameters are properly copied/serialised by ZI...
+                setattr(self._zi_qubit.parameters.custom, self._param_mappings_custom[cur_custom_param], None)
 
             #Setup some default values
             #TODO: Review if this even needs to be done?
@@ -256,6 +274,8 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
             ret_dict[cur_param] = getattr(self, cur_param)
         for cur_param in self._param_mappings_local:
             ret_dict[cur_param] = getattr(self, cur_param)
+        for cur_param in self._param_mappings_custom:
+            ret_dict[cur_param] = getattr(self, cur_param)
         #
         #This is the workaround highlighted in the initialiser...
         if ret_dict['ReadoutKernelType'] == 'default':
@@ -285,7 +305,7 @@ class ZIQubit(HALbase, ZIbase, QASMCompatibleQubitSingle):
         if self.ReadoutKernelType == 'optimal':
             if not (isinstance(self.ReadoutKernelWeights, list) and len(self.ReadoutKernelWeights)>0):
                 self.ReadoutKernelType = 'default'
-                self.ReadoutKernelThresholds = None
+                self.ReadoutKernelThresholds = []
         self._temp_readout_params['ReadoutKernelThresholds'] = self.ReadoutKernelThresholds
         self._temp_readout_params['ReadoutKernelWeights'] = self.ReadoutKernelWeights
 

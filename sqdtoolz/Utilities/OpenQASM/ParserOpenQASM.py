@@ -12,10 +12,16 @@ from sqdtoolz.Utilities.Miscellaneous import Miscellaneous
 import bokeh
 import bokeh.plotting
 from bokeh.models import PanTool
+import bokeh.models
+import bokeh.plotting
+import bokeh.palettes
+import json
 from sqdtoolz.Utilities.FileJSON import SerialiseJSON
 from enum import Enum, auto
 from pathlib import Path
 from sqdtoolz.Utilities.Miscellaneous import Miscellaneous
+from dataclasses import dataclass
+from typing import Any
 
 class SQDQasmCommandType(Enum):
     GATE = auto()
@@ -94,9 +100,20 @@ class SQDDurationLiteral:
         assert scalar != 0, "Cannot divide by zero."
         return self._from_expr(("/", self._expr, scalar))
 
+@dataclass
+class SQDDefcalFrame:
+    line_id:  str
+    qubit_id: str
+
+@dataclass
+class SQDVariable:
+    var_type: str
+    var_value: Any
+    var_const: bool
+    
 
 class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
-    def __init__(self, qreg_phys_mapping:dict):
+    def __init__(self, qreg_phys_mapping:dict, total_physical_qubits):
         super().__init__()
         #The variables are stored as a stack for the scoping/shadowing. Idea is that it's a list of
         #dictionaries for each scoping level. Each dictionary has keys corresponding to the variable
@@ -115,9 +132,21 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
         self._commands = []
         self._qubits = {}
         self._bits = {}
-        self._in_cal_blk = False
-        self._in_defcal_blk = False
+        self._in_defcal_blk = False #TODO: Look into whether this is even required?
         self._qreg_phys_mapping = qreg_phys_mapping
+        self._init_cal_cmds = []
+        #
+        self._total_physical_qubits = total_physical_qubits
+        self._in_cal_blk = True
+        for m in range(self._total_physical_qubits):
+            for line_id in ['drive', 'flux', 'meas']:
+                self.add_var_in_cur_scope(f'{line_id}{m}', 'frame', SQDDefcalFrame(f"{line_id if line_id != 'meas' else 'measure'}", m), is_const=True)
+        #Hard-coded as 3 SHFQCs! Idea is that the H/W level will have to be the validation layer here to see if there are enough
+        #readout tones in reserve...
+        for feedline in range(3):
+            for m in range(8):
+                self.add_var_in_cur_scope(f'aux_{feedline}_{m}', 'frame', SQDDefcalFrame("aux", f"aux_{feedline}_{m}"), is_const=True)
+        self._in_cal_blk = False
 
     #Not required as includes are handled separately...
     # def visit_Include(self, node):
@@ -150,14 +179,16 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
             if self._variables_stack[-1] == None:   #Remove any scoping barriers...
                 self._variables_stack.pop()
     def extract_commands(self):
-        ret_val = self._commands
+        cmds = self._commands
+        init_cal_cmds = self._init_cal_cmds
         self._commands = []
-        return ret_val
-    def add_var_in_cur_scope(self, var_name, var_type, var_value = None):
+        self._init_cal_cmds = []
+        return cmds, init_cal_cmds
+    def add_var_in_cur_scope(self, var_name, var_type, var_value = None, is_const = False):
         if self._in_cal_blk:
-            self._variables_cal_stack[-1][var_name] = [var_type, var_value]
+            self._variables_cal_stack[-1][var_name] = SQDVariable(var_type, var_value, is_const)
         else:
-            self._variables_stack[-1][var_name] = [var_type, var_value]
+            self._variables_stack[-1][var_name] = SQDVariable(var_type, var_value, is_const)
     def set_var_in_cur_scope(self, var_name, var_value):
         #Check the scoping variable stack...
         if self._in_cal_blk:
@@ -171,8 +202,9 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
                 else:
                     continue
             if var_name in cur_vars[m]:
-                cur_vars[m][var_name][1] = var_value   #TODO: Consider type-checking on index 0 somehow here or elsewhere?
-    def get_var_in_cur_scope(self, var_name, search_global_scope=False):
+                assert not cur_vars[m][var_name].var_const, f"Cannot set variable {var_name} as it is declared as a const type."
+                cur_vars[m][var_name].var_value = var_value   #TODO: Consider type-checking on index 0 somehow here or elsewhere?
+    def get_var_in_cur_scope(self, var_name, search_global_scope=False, require_const=False):
         #Check the scoping variable stack...
         if self._in_cal_blk:
             cur_vars = self._variables_cal_stack
@@ -185,8 +217,12 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
                 else:
                     continue
             if var_name in cur_vars[m]:
-                return cur_vars[m][var_name][1]   #TODO: Consider type-checking on index 0 somehow here or elsewhere?
-        assert False, f"The identifier {var_name} is undefined in this scope!"
+                assert not require_const or cur_vars[m][var_name].var_const, "Cannot use a non-const variable in this expression."
+                return cur_vars[m][var_name].var_value   #TODO: Consider type-checking on index 0 somehow here or elsewhere?
+        if require_const:
+            assert False, f"The identifier {var_name} is not defined as a const variable!"
+        else:
+            assert False, f"The identifier {var_name} is undefined in this scope!"
 
     def visit_QuantumGateDefinition(self, node):
         self._gate_defs[node.name.name] = node
@@ -195,7 +231,8 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
         if node.size == None:
             reg_size = 1
         else:
-            reg_size = node.size.value
+            reg_size = self._eval_arg(node.size.value, search_global_scope=True, require_const=True) #search_global_scope=True is technically redundant here...
+            assert isinstance(reg_size, int) and reg_size > 0, f"The size of the qubit register {node.qubit.name} must be a positive integer."
         self._qubits[node.qubit.name] = reg_size
 
     def visit_ClassicalAssignment(self, node):
@@ -218,39 +255,43 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
             case '**=':
                 self.set_var_in_cur_scope(node.lvalue.name,  self._eval_binary_expression(cur_val, new_val, '**'))
 
-
-    def visit_ClassicalDeclaration(self, node):
+    def _process_variable_declaration(self, node, is_const=False):
         if isinstance(node.type, openqasm3.ast.BitType):
             if node.type.size == None:
                 reg_size = 1
             else:
-                reg_size = node.type.size.value
+                reg_size = self._eval_arg(node.type.size, search_global_scope=True, require_const=True)
+                assert isinstance(reg_size, int) and reg_size > 0, f"The size of the classical-bit register {node.identifier.name} must be a positive integer."
             self._bits[node.identifier.name] = reg_size
         elif isinstance(node.type, (openqasm3.ast.FloatType, openqasm3.ast.AngleType)):
             print("Warning: Treating angle variable as a float.")
             assert not (node.identifier.name in self._variables_stack[-1]), f"Variable {node.identifier.name} already defined in this scope."
-            val = self._eval_arg(node.init_expression) if node.init_expression != None else 0.0
-            self.add_var_in_cur_scope(node.identifier.name, node.type, float(val))    #TODO: Look into not ignoring the bit-size and use numpy for that?
+            val = self._eval_arg(node.init_expression, require_const=is_const) if node.init_expression != None else 0.0
+            self.add_var_in_cur_scope(node.identifier.name, node.type, float(val), is_const)    #TODO: Look into not ignoring the bit-size and use numpy for that?
         elif isinstance(node.type, (openqasm3.ast.IntType, openqasm3.ast.UintType)):
             print("Warning: Treating angle variable as a float.")
             assert not (node.identifier.name in self._variables_stack[-1]), f"Variable {node.identifier.name} already defined in this scope."
-            val = self._eval_arg(node.init_expression) if node.init_expression != None else 0.0
-            self.add_var_in_cur_scope(node.identifier.name, node.type, float(val))    #TODO: Look into not ignoring the bit-size and use numpy for that?
+            val = self._eval_arg(node.init_expression, require_const=is_const) if node.init_expression != None else 0.0
+            self.add_var_in_cur_scope(node.identifier.name, node.type, int(val), is_const)    #TODO: Look into not ignoring the bit-size and use numpy for that?
         elif isinstance(node.type, (openqasm3.ast.ComplexType)):
             print("Warning: Treating angle variable as a float.")
             assert not (node.identifier.name in self._variables_stack[-1]), f"Variable {node.identifier.name} already defined in this scope."
-            val = self._eval_arg(node.init_expression) if node.init_expression != None else 0.0+0.0j
-            self.add_var_in_cur_scope(node.identifier.name, node.type, val)    #TODO: Look into not ignoring the bit-size and use numpy for that?
+            val = self._eval_arg(node.init_expression, require_const=is_const) if node.init_expression != None else 0.0+0.0j
+            self.add_var_in_cur_scope(node.identifier.name, node.type, val, is_const)    #TODO: Look into not ignoring the bit-size and use numpy for that?
         elif isinstance(node.type, openpulse.ast.WaveformType):
             assert not (node.identifier.name in self._variables_cal_stack[-1]), f"Variable {node.identifier.name} already defined in this pulse-calibration scope."
-            val = self._eval_arg(node.init_expression) if node.init_expression != None else []
-            self._variables_cal_stack[-1][node.identifier.name] = ['waveform_literal',val]
+            val = self._eval_arg(node.init_expression, require_const=is_const) if node.init_expression != None else []
+            self.add_var_in_cur_scope(node.identifier.name,'waveform_literal',val, is_const)
         elif isinstance(node.type, openpulse.ast.DurationType):
             assert not (node.identifier.name in self._variables_stack[-1]), f"Variable {node.identifier.name} already defined in this scope."
-            val = self._eval_arg(node.init_expression) if node.init_expression != None else []
-            self.add_var_in_cur_scope(node.identifier.name, node.type, val)    #TODO: Look into not ignoring the bit-size and use numpy for that?
+            val = self._eval_arg(node.init_expression, require_const=is_const) if node.init_expression != None else []
+            self.add_var_in_cur_scope(node.identifier.name, node.type, val, is_const)    #TODO: Look into not ignoring the bit-size and use numpy for that?
 
+    def visit_ConstantDeclaration(self, node):
+        self._process_variable_declaration(node, True)
 
+    def visit_ClassicalDeclaration(self, node):
+        self._process_variable_declaration(node)
     
     def visit_QuantumGate(self, node):
         #TODO: Support broadcast invocations here by just calling visit_QuantumGate n times for each qubit in the qreg...
@@ -333,10 +374,17 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
 
     def visit_DelayInstruction(self, node):
         cur_delay = self._eval_arg(node.duration)
-        qargs = []
-        for cur_qubits in node.qubits:
-            qargs += self._eval_qarg(cur_qubits, allow_entire_regs=True)
-        self._commands.append({'type':SQDQasmCommandType.DELAY, 'targets':qargs, 'length':cur_delay})
+        if self._in_cal_blk:
+            for cur_frame_id in node.qubits:
+                cur_farg = self._eval_arg(cur_frame_id, search_global_scope=True)
+                assert isinstance(cur_farg, SQDDefcalFrame), f"The identifier {cur_frame_id.name} is not a valid frame."
+                #Delays in OpenPulse defcal blocks do not synchronise. So just add them in separately...
+                self._cur_defcal.append( {'type': 'play', 'frame_var':  cur_farg, 'delay':cur_delay} )
+        else:
+            qargs = []
+            for cur_qubits in node.qubits:
+                qargs += self._eval_qarg(cur_qubits, allow_entire_regs=True)
+            self._commands.append({'type':SQDQasmCommandType.DELAY, 'targets':qargs, 'length':cur_delay})
 
     def visit_QuantumMeasurementStatement(self, node):
         qargs = self._eval_qarg(node.measure.qubit, allow_entire_regs=True)   #TODO: Expand to support registers expanding...
@@ -382,10 +430,13 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
             assert bit_arg.name in self._bits, f"The register '{bit_arg.name}' is undefined."
             return [(bit_arg.name, x) for x in range(self._bits[bit_arg.name])]   #THIS MEANS IT IS FULL REG SIZE AND MUST BE MAPPED AS THUS!
         elif isinstance(bit_arg, openqasm3.ast.IndexedIdentifier):
-            assert bit_arg.name.name in self._bits, f"The register '{bit_arg.name.name}' is undefined."
-            return [(bit_arg.name.name, self._eval_arg(bit_arg.indices[0][0]))]
+            cur_name = bit_arg.name.name
+            assert cur_name in self._bits, f"The register '{cur_name}' is undefined."
+            cur_index = int(self._eval_arg(bit_arg.indices[0][0]))    #TODO: Check that it is truly an integer as error checking instead of blindly rounding.
+            assert cur_index >= 0 and cur_index < self._bits[cur_name], f"Index {cur_index} is out of range for classical register {cur_name} which is declared to be of size {self._bits[cur_name]}"
+            return [(cur_name, cur_index)]
 
-    def _eval_arg(self, argument, search_global_scope=False):
+    def _eval_arg(self, argument, search_global_scope=False, require_const=False):
         if isinstance(argument, (int, float)):    #More just here for safety...
             return argument
         elif isinstance(argument, (openqasm3.ast.IntegerLiteral, openqasm3.ast.FloatLiteral)):
@@ -396,16 +447,16 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
             if argument.name == 'π' or argument.name == 'pi':
                 return np.pi
             else:
-                return self.get_var_in_cur_scope(argument.name, search_global_scope)
+                return self.get_var_in_cur_scope(argument.name, search_global_scope, require_const)
         elif isinstance(argument, openqasm3.ast.DurationLiteral):
             return SQDDurationLiteral(argument)
         elif isinstance(argument, openqasm3.ast.UnaryExpression):
             if argument.op.name == '-':
-                return -self._eval_arg(argument.expression)
+                return -self._eval_arg(argument.expression, require_const=require_const)
             assert False, f"Unsupported unary operation {argument.op.name}."
         elif isinstance(argument, openqasm3.ast.BinaryExpression):
-            lhs = self._eval_arg(argument.lhs)
-            rhs = self._eval_arg(argument.rhs)
+            lhs = self._eval_arg(argument.lhs, search_global_scope, require_const=require_const)
+            rhs = self._eval_arg(argument.rhs, search_global_scope, require_const=require_const)
             return self._eval_binary_expression(lhs, rhs, argument.op.name)
         elif isinstance(argument, openqasm3.ast.FunctionCall):
             match argument.name.name:
@@ -417,35 +468,55 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
                     assert len(argument.arguments) == 1 and argument.arguments[0].name[0]=='$', "Must give a single physical qubit (i.e. starts with $) to extract the line for the 'drive' function."
                     cur_qubit = (argument.arguments[0].name,0)
                     assert cur_qubit in self._qarg_stack[-1], f"The physical qubit {argument.arguments[0].name} is not defined here in the defcal function signature?"
-                    return ('drive', self._qarg_stack[-1][cur_qubit])
+                    return SQDDefcalFrame('drive', self._qarg_stack[-1][cur_qubit])
+                case 'meas':
+                    assert len(argument.arguments) == 1 and argument.arguments[0].name[0]=='$', "Must give a single physical qubit (i.e. starts with $) to extract the line for the 'meas' function."
+                    cur_qubit = (argument.arguments[0].name,0)
+                    assert cur_qubit in self._qarg_stack[-1], f"The physical qubit {argument.arguments[0].name} is not defined here in the defcal function signature?"
+                    return SQDDefcalFrame('measure', self._qarg_stack[-1][cur_qubit])
                 case 'flux':
                     assert len(argument.arguments) == 1 and argument.arguments[0].name[0]=='$', "Must give a single physical qubit (i.e. starts with $) to extract the line for the 'drive' function."
                     cur_qubit = (argument.arguments[0].name,0)
                     assert cur_qubit in self._qarg_stack[-1], f"The physical qubit {argument.arguments[0].name} is not defined here in the defcal function signature?"
-                    return ('flux', self._qarg_stack[-1][cur_qubit])
+                    return SQDDefcalFrame('flux', self._qarg_stack[-1][cur_qubit])
                 case 'gaussian':
                     assert len(argument.arguments) >= 2, "Must provide at least, the duration and amplitude for 'gaussian'."
                     ret_dict = {'type': 'gaussian'}
-                    ret_dict['length'] = self._eval_arg(argument.arguments[0])
-                    ret_dict['amplitude'] = self._eval_arg(argument.arguments[1])
+                    ret_dict['length'] = self._eval_arg(argument.arguments[0], search_global_scope, require_const=require_const)
+                    ret_dict['amplitude'] = self._eval_arg(argument.arguments[1], search_global_scope, require_const=require_const)
                     if len(argument.arguments) > 2:
                         ret_dict['sigma'] = argument.arguments[2]
                     return ret_dict
+                case 'constant':
+                    assert len(argument.arguments) >= 2, "Must provide at least, the duration and amplitude for 'constant'."
+                    ret_dict = {'type': 'constant'}
+                    ret_dict['length'] = self._eval_arg(argument.arguments[0], search_global_scope, require_const=require_const)
+                    ret_dict['amplitude'] = self._eval_arg(argument.arguments[1], search_global_scope, require_const=require_const)
+                    return ret_dict
                 case 'set_phase':
                     assert len(argument.arguments) == 2, "Must give 2 arguments: the frame (i.e. drive/flux/measure etc.) of the signal line and the phase in radians."
-                    frame_var = self._eval_arg(argument.arguments[0])
-                    angle_var = self._eval_arg(argument.arguments[1])
-                    self._cur_defcal.append( {'type': 'pulse_attribute', 'frame_var':  frame_var, 'set_phase_val':angle_var} )
+                    frame_var = self._eval_arg(argument.arguments[0], search_global_scope, require_const=require_const)
+                    assert isinstance(frame_var, SQDDefcalFrame), "The first argument in the play command must be a frame type - e.g. drive($1), flux($2) etc."
+                    angle_var = self._eval_arg(argument.arguments[1], search_global_scope, require_const=require_const)
+                    self._cur_defcal.append( {'type': 'pulse_attribute', 'frame_var':  frame_var, 'set_phase_val':angle_var, 'open_pulse_cmd': 'set_phase'} )
                 case 'shift_phase':
                     assert len(argument.arguments) == 2, "Must give 2 arguments: the frame (i.e. drive/flux/measure etc.) of the signal line and the phase in radians."
-                    frame_var = self._eval_arg(argument.arguments[0])
-                    angle_var = self._eval_arg(argument.arguments[1])
-                    self._cur_defcal.append( {'type': 'pulse_attribute', 'frame_var':  frame_var, 'shift_phase_val':angle_var} )
+                    frame_var = self._eval_arg(argument.arguments[0], search_global_scope, require_const=require_const)
+                    assert isinstance(frame_var, SQDDefcalFrame), "The first argument in the play command must be a frame type - e.g. drive($1), flux($2) etc."
+                    angle_var = self._eval_arg(argument.arguments[1], search_global_scope, require_const=require_const)
+                    self._cur_defcal.append( {'type': 'pulse_attribute', 'frame_var':  frame_var, 'shift_phase_val':angle_var, 'open_pulse_cmd': 'shift_phase'} )
+                case 'set_frequency':
+                    assert len(argument.arguments) == 2, "Must give 2 arguments: the frame (i.e. drive/flux/measure etc.) of the signal line and the phase in radians."
+                    frame_var = self._eval_arg(argument.arguments[0], search_global_scope, require_const=require_const)
+                    assert isinstance(frame_var, SQDDefcalFrame), "The first argument in the play command must be a frame type - e.g. drive($1), flux($2) etc."
+                    freq_var = self._eval_arg(argument.arguments[1], search_global_scope, require_const=require_const)
+                    self._cur_defcal.append( {'type': 'pulse_attribute', 'frame_var':  frame_var, 'set_frequency_val':freq_var, 'open_pulse_cmd': 'set_frequency'} )
                 case 'play':
                     # assert self._in_defcal_blk, "The play function is reserved for defcal blocks only."
                     assert len(argument.arguments) == 2, "Must give 2 arguments: the frame (i.e. drive/flux/measure etc.) of the signal line and the waveform."
-                    frame_var = self._eval_arg(argument.arguments[0])
-                    waveform_var = self._eval_arg(argument.arguments[1], search_global_scope=True)
+                    frame_var = self._eval_arg(argument.arguments[0], search_global_scope=True, require_const=require_const)
+                    assert isinstance(frame_var, SQDDefcalFrame), "The first argument in the play command must be a frame type - e.g. drive($1), flux($2) etc."
+                    waveform_var = self._eval_arg(argument.arguments[1], search_global_scope=True, require_const=require_const)
                     if isinstance(waveform_var, np.ndarray):
                         waveform_var = {'type': 'sampled', 'samples': waveform_var}
                     self._cur_defcal.append( {'type': 'play', 'frame_var':  frame_var, 'waveform_var':waveform_var} )
@@ -562,8 +633,11 @@ class SQDQasmVisitor(openqasm3.visitor.QASMVisitor):
         cal_ast = openpulse.parse(f"cal{{{new_source}}}")
         assert not self._in_cal_blk, "Cannot declare a cal statement while already in a defcal/cal block..."
         self._in_cal_blk = True
+        self._cur_defcal = []
         for cur_stmt in cal_ast.statements[0].body:
             self.visit(cur_stmt)
+        if len(self._cur_defcal) > 0:
+            self._init_cal_cmds.append({'type':SQDQasmCommandType.DEF_CAL, 'targets':[], 'play_commands':self._cur_defcal})
         self._in_cal_blk = False
         pass
 
@@ -584,24 +658,6 @@ class IncludeCollector(openqasm3.visitor.QASMVisitor):
     def visit_Include(self, node):
         self.includes.append(node.filename)
 
-class QubitCollector(openqasm3.visitor.QASMVisitor):
-    def __init__(self):
-        self.qubits = {}
-    def visit_QubitDeclaration(self, node):
-        self.qubits[node.qubit.name] = 1 if node.size == None else node.size.value
-
-class BitCollector(openqasm3.visitor.QASMVisitor):
-    def __init__(self):
-        self.bits = {}
-    def visit_ClassicalDeclaration(self, node):
-        if isinstance(node.type, openqasm3.ast.BitType):
-            if node.type.size == None:
-                reg_size = 1
-            else:
-                reg_size = node.type.size.value
-            self.bits[node.identifier.name] = reg_size
-
-
 class ParserOpenQASM:
     def __init__(self, main_file: str, source_dirs: list[str], **kwargs):
         if 'main_qasm' in kwargs:
@@ -612,6 +668,8 @@ class ParserOpenQASM:
             main_file = ('file', main_file)
         self._main_file = (main_file[0], main_file[1])
 
+        self._total_physical_qubits = kwargs.get('total_physical_qubits',5)
+
         source_dirs = source_dirs + [str(Path(__file__).parent) + "/includes/"]
         self._overall_includes = []
         self._get_include_tree([main_file], self._overall_includes, source_dirs)
@@ -620,17 +678,16 @@ class ParserOpenQASM:
         #
         #Collect just the qubit declarations (don't need to go through loops or scoping brackets as they should only exist in the global scope anyway)
         #Note that this is only here for the purpose of the get_qubit_registers function...
-        collectorQ = QubitCollector()
-        collectorC = BitCollector()
+        self._qregs = {}
         for m, cur_file in enumerate(self._overall_includes):
             if cur_file[0] == 'file':
                 ast = openqasm3.parser.parse(self._open_file_strip_comments(cur_file[1]))
             else:
                 ast = openqasm3.parser.parse(cur_file[1])
-            collectorQ.visit(ast)
-            collectorC.visit(ast)
-        self._qregs = collectorQ.qubits
-        self._cregs = collectorC.bits
+            ast.statements = [x for x in ast.statements if isinstance(x, (openqasm3.ast.ConstantDeclaration, openqasm3.ast.QubitDeclaration))]
+            temp_visitor = SQDQasmVisitor(None, 0)
+            temp_visitor.visit(ast)
+            self._qregs |= temp_visitor._qubits
         #
         if 'mapping' in kwargs:
             self._qreg_phys_mapping = kwargs.pop('mapping')
@@ -666,15 +723,16 @@ class ParserOpenQASM:
         self._qreg_phys_mapping = mapping
 
     def perform_parsing(self):
-        self._visitor = SQDQasmVisitor(self._qreg_phys_mapping)
-        self._command_blocks = []
+        self._cregs = {}
+        self._visitor = SQDQasmVisitor(self._qreg_phys_mapping, self._total_physical_qubits)
+        self._command_blocks = [[]] #Initial block is for calibration commands...
         for m, cur_file in enumerate(self._overall_includes):
             if cur_file[0] == 'file':
                 ast = openqasm3.parser.parse(self._open_file_strip_comments(cur_file[1]))
             else:
                 ast = openqasm3.parser.parse(cur_file[1])
             self._process_block(ast.statements)
-        pass
+        self._cregs |= self._visitor._bits
 
     def _find_file(self, file_path, source_dirs):
         if not os.path.exists(file_path):
@@ -736,9 +794,11 @@ class ParserOpenQASM:
             if isinstance(cur_sub_block, list):
                 for cur_stmt in cur_sub_block:
                     self._visitor.visit(cur_stmt)
-                cur_cmds = self._visitor.extract_commands()
+                cur_cmds, init_cal_cmds = self._visitor.extract_commands()
                 if len(cur_cmds) > 0:
                     self._command_blocks.append(cur_cmds)
+                if len(init_cal_cmds) > 0:
+                    self._command_blocks[0] += init_cal_cmds
             elif isinstance(cur_sub_block, openqasm3.ast.ForInLoop):
                 used_ids = IdentifierCollector().get_identifiers(cur_sub_block.block)
                 #Unroll loop if the looping variable exists within the loop
@@ -792,7 +852,9 @@ class ParserOpenQASM:
         meas_store_ids = {}
         meas_index = 0
         final_blocks = []
-        for cur_block in self._command_blocks:
+        for block_no, cur_block in enumerate(self._command_blocks): #Initial block (block_no=0) is the calibration commands block
+            if len(cur_block) == 0:
+                continue
             final_commands = []
             cur_qubit_commands = {x:[] for x in phys_qubit_ids}
             qubit_sync_times = {x:0 for x in phys_qubit_ids}
@@ -820,7 +882,7 @@ class ParserOpenQASM:
                         cur_phys_qubit_index = cur_command['targets']   #Shouldn't be a list for Measure...
                         cur_meas_id = f'm{meas_index}'
                         cur_meas_cmd = ('Measure', cur_meas_id)
-                        meas_store_ids[cur_command['store']] = cur_meas_id
+                        meas_store_ids[cur_command['store']] = (cur_meas_id, cur_phys_qubit_index)
                         meas_index += 1
                         #
                         cur_meas_pos = qubit_sync_times[cur_phys_qubit_index] + self._calc_seq_len(cur_qubit_commands[cur_phys_qubit_index], params, cur_phys_qubit_index)
@@ -859,7 +921,10 @@ class ParserOpenQASM:
                     cur_seq_lens = {x:0 for x in cur_targ_phys_indices}
                     for cur_phys_qubit_index in cur_targ_phys_indices:
                         cur_seq_lens[cur_phys_qubit_index] = self._calc_seq_len(cur_qubit_commands[cur_phys_qubit_index], params, cur_phys_qubit_index)
-                    new_sync_point = np.max([qubit_sync_times[x]+cur_seq_lens[x] for x in cur_targ_phys_indices])
+                    if len(cur_seq_lens) > 0:
+                        new_sync_point = np.max([qubit_sync_times[x]+cur_seq_lens[x] for x in cur_targ_phys_indices])
+                    else:
+                        new_sync_point = 0
                     ####
                     #Pad/sequence Delays on qubits and add qubit sequences to final command list
                     #
@@ -897,10 +962,11 @@ class ParserOpenQASM:
                                 qubit_sync_times[cur_phys_qubit_index] += cur_delay_cmd[1]
                                 last_sync_command_indices[cur_phys_qubit_index] = len(final_commands)-1
                     elif cur_command['type'] == SQDQasmCommandType.DEF_CAL:
-                        cur_pulse_seq = self._process_defcal_command(cur_command, params)
+                        is_cal_blk = block_no==0    #i.e. only plays in the beginning once
+                        cur_pulse_seq = self._process_defcal_command(cur_command, params, is_cal_blk=is_cal_blk)
                         cur_play_after_index = None if len(final_commands) == 0 else len(final_commands)-1
                         gate_duration = cur_pulse_seq['length']
-                        final_commands.append({'qubit_index': cur_targ_phys_indices, 'custom_waveform':True, 'sequence': cur_pulse_seq['play_commands'], 'after':cur_play_after_index, 'length':gate_duration})
+                        final_commands.append({'qubit_index': cur_targ_phys_indices, 'custom_waveform':True, 'sequence': cur_pulse_seq['play_commands'], 'after':cur_play_after_index, 'length':gate_duration, 'is_cal_blk':is_cal_blk})
                         #Set all gate-sequences on these qubits to be synchronised to come after this new multi-qubit gate...
                         for cur_phys_qubit_index in cur_targ_phys_indices:
                             qubit_sync_times[cur_phys_qubit_index] += gate_duration   #TODO: Must add 2QG time and pass this in - perhaps by a graph?
@@ -936,29 +1002,42 @@ class ParserOpenQASM:
         else:
             assert False, f"A gate is required on axis {axis}. Convert it into equivalent rotations about the basis axes X/Y/Z."
 
-    def _process_defcal_command(self, dict_command:dict, params:ScheduleParametersBase):
+    def _process_defcal_command(self, dict_command:dict, params:ScheduleParametersBase, is_cal_blk:bool):
         pulse_lengths = {}
+        oplsrest = params.get_openpulse_restrictions()
         for cur_target in dict_command['targets']:
             pulse_lengths[('drive', cur_target)] = 0
             pulse_lengths[('flux', cur_target)] = 0
             pulse_lengths[('measure', cur_target)] = 0
         #Process the lengths based on the waveforms...
         for cur_cmd in dict_command['play_commands']:
-            dt_time = params.dt(cur_cmd['frame_var'][0])
+            dt_time = params.dt(cur_cmd['frame_var'].line_id)
             if cur_cmd['type'] == 'pulse_attribute':
+                if cur_cmd['open_pulse_cmd'] in oplsrest:
+                    if oplsrest[cur_cmd['open_pulse_cmd']] == 'only_cal':
+                        assert is_cal_blk, f"The {cur_cmd['open_pulse_cmd']} command can only appear in cal blocks to be run once on initialisation."
                 cur_len = 0
-            elif cur_cmd['waveform_var']['type'] in ['gaussian']:
+            elif 'delay' in cur_cmd:
+                cur_len = self._process_delay(cur_cmd['delay'], dt_time)
+                cur_cmd['delay'] = cur_len
+            elif cur_cmd['waveform_var']['type'] in ['gaussian', 'constant']:
                 cur_len = self._process_delay(cur_cmd['waveform_var']['length'],dt_time)
             elif cur_cmd['waveform_var']['type'] == 'sampled':  #Shouldn't be anything else given how everything so far is hard-coded...
                 assert len(cur_cmd['waveform_var']['samples'].shape) == 1, "Must be 1D array. There is a custom sampled waveform that is not 1D..."
                 cur_len = cur_cmd['waveform_var']['samples'].shape[0]*dt_time
             else:
                 assert False, f"Cannot process waveform type {cur_cmd['waveform_var']['type']}" #Shouldn't happen given how everything preceding this is hard-coded...
-            if cur_cmd['type'] == 'play':
+            if cur_cmd['type'] == 'play' and 'waveform_var' in cur_cmd:
                 cur_cmd['waveform_var']['length'] = cur_len
             #
-            pulse_lengths[cur_cmd['frame_var']] += cur_len
-        dict_command['length'] = max([pulse_lengths[x] for x in pulse_lengths])
+            if not (cur_cmd['frame_var'].line_id, cur_cmd['frame_var'].qubit_id) in pulse_lengths:
+                pulse_lengths[(cur_cmd['frame_var'].line_id, cur_cmd['frame_var'].qubit_id)] = cur_len    #In cases of auxiliary readout pulses...
+            else:
+                pulse_lengths[(cur_cmd['frame_var'].line_id, cur_cmd['frame_var'].qubit_id)] += cur_len
+        if len(pulse_lengths) > 0:  #It's zero if it's just a cal block without play functions...
+            dict_command['length'] = max([pulse_lengths[x] for x in pulse_lengths])
+        else:
+            dict_command['length'] = 0
         return dict_command
 
     def get_axis_angle_from_unitary(self, unitary_angles):
@@ -1036,7 +1115,52 @@ class ParserOpenQASM:
     def _plot_ctrl(self, ax, x,y, col):
         ax.add_artist(mpatch.Circle((x,y), 0.2, facecolor=col))
 
-    def tabulate_schedule(self, gate_schedule, qubit_params:ScheduleParametersBase):
+    def _process_custom_waveform(self, qubit_params, wfm_sequence:list):
+        cur_sequences = {}
+        for cur_cmd in wfm_sequence:
+            if cur_cmd['type'] == 'play':
+                cur_target = f"Q{cur_cmd['frame_var'].qubit_id}|{cur_cmd['frame_var'].line_id}"
+                if not cur_target in cur_sequences:
+                    cur_sequences[cur_target] = []
+                #####
+                if 'delay' in cur_cmd:
+                    t = np.arange(0, cur_cmd['delay'], qubit_params.dt(cur_cmd['frame_var'].line_id))
+                    if t.size > 0:
+                        cur_sequences[cur_target].append((t,t*0))
+                    continue
+                match cur_cmd['waveform_var']['type']:
+                    case "gaussian":
+                        length=cur_cmd['waveform_var']['length']
+                        amplitude=cur_cmd['waveform_var']['amplitude']
+                        sigma=cur_cmd['waveform_var'].get('sigma', 0.25)
+                        t = np.arange(0, length, qubit_params.dt(cur_cmd['frame_var'].line_id))
+                        x = 2 * t / length - 1  # Map [0, length) to [-1, 1]
+                        y = amplitude * np.exp(-0.5 * (x / sigma) ** 2)
+                        if cur_cmd['frame_var'].line_id != 'flux':
+                            y = y + 0j
+                        cur_sequences[cur_target].append((t,y))
+                    case "constant":
+                        length=cur_cmd['waveform_var']['length']
+                        amplitude=cur_cmd['waveform_var']['amplitude']
+                        t = np.arange(0, length, qubit_params.dt(cur_cmd['frame_var'].line_id))
+                        y = 0*t+amplitude
+                        if cur_cmd['frame_var'].line_id != 'flux':
+                            y = y + 0j
+                        cur_sequences[cur_target].append((t,y))
+                    case "sampled":
+                        cur_data = cur_cmd['waveform_var']['samples']
+                        cur_sequences[cur_target].append((np.arange(cur_data.size)*qubit_params.dt(cur_cmd['frame_var'].line_id), cur_data))
+        for cur_line in cur_sequences:
+            cur_time = 0
+            #The times are local to the pulse. Thus, the overall time needs to be offset from the previous pulse's last value...
+            offsetted_list = []
+            for x in cur_sequences[cur_line]:
+                offsetted_list.append((x[0]+cur_time, x[1]))
+                cur_time += x[0][-1]
+            cur_sequences[cur_line] = np.hstack(offsetted_list)
+        return cur_sequences
+
+    def tabulate_schedule(self, gate_schedule, qubit_params:ScheduleParametersBase, custom_waveforms={}):
         phys_qubit_ids = qubit_params.get_phys_qubit_ids()
         cur_qubit_gate_time_indices = {x:0.0 for x in phys_qubit_ids}
         #
@@ -1053,7 +1177,9 @@ class ParserOpenQASM:
             cur_qubit = cur_sec_ops['qubit_index']
             if cur_sec_ops['custom_waveform']:
                 cur_gate_time = cur_sec_ops['length']
-                cur_name = f'Wfm ({Miscellaneous.get_units(cur_gate_time)}s)'
+                cur_wfm_name = f'Wfm{len(custom_waveforms)+1}'
+                custom_waveforms[cur_wfm_name] = self._process_custom_waveform(qubit_params, cur_sec_ops['sequence'])
+                cur_name = f'{cur_wfm_name} ({Miscellaneous.get_units(cur_gate_time)}s)'
                 #
                 if not isinstance(cur_qubit, (list,tuple)):
                     cur_qubit = [cur_qubit]
@@ -1131,9 +1257,11 @@ class ParserOpenQASM:
         Generates an interactive Bokeh timeline plot using a simplified data model.
         """
 
-        df = self.tabulate_schedule(gate_schedule, qubit_params)
+        custom_waveforms = {}
+        df = self.tabulate_schedule(gate_schedule, qubit_params, custom_waveforms=custom_waveforms)
         
         end_times = df['end_time'].to_numpy()
+        repetition_time = np.max(end_times)
         norm_fac, norm_prefix = Miscellaneous.get_metric_multiplier(end_times)
         df['start_time'] /= norm_fac
         df['end_time'] /= norm_fac
@@ -1167,7 +1295,7 @@ class ParserOpenQASM:
             gate_types = ['X', 'Y', 'Z', 'M', 'D', 'W', 'R']
             gate_colors = ['#0077BB', '#33BBEE', '#009988', '#CC3311', '#BBBBBB', '#EE3377', '#BBBBBB']
             mapper = bokeh.transform.factor_cmap('operation', palette=gate_colors, factors=gate_types)
-        rect_renderer = p.rect(
+        rect_renderer_1q = p.rect(
             x='centre', 
             y='qubits', 
             width='duration', 
@@ -1188,7 +1316,7 @@ class ParserOpenQASM:
         rect_renderer = p.rect( x='centre',  y='qubitsAux',  width='durationBy4', height=0.6,
             border_radius=15, source=source_2q,  line_color="black", fill_color="black", alpha=0.9
         )
-        rect_renderer = p.rect(x='centre', y='qubits', width='duration', height=0.8, 
+        rect_renderer_2q = p.rect(x='centre', y='qubits', width='duration', height=0.8, 
             source=source_2q, line_color="black", fill_color=mapper, alpha=1.0,
         )
         p.text(x='centre', y='qubits', text='gate_type', source=source_2q, text_align='center', text_baseline='middle', text_color="black")
@@ -1209,7 +1337,417 @@ class ParserOpenQASM:
         )
 
         p.legend.click_policy = "hide"
-        bokeh.io.save(p, output_file_path)
+
+        # ---------------------------------------------------------
+        # Detail panel
+        # ---------------------------------------------------------
+
+        detail_panel = bokeh.models.Div(
+            text="",
+            visible=False,
+            sizing_mode="stretch_width",
+            styles={
+                "padding": "12px",
+                "border": "1px solid #cccccc",
+                "border-radius": "5px",
+                "background-color": "#f8f8f8",
+            },
+        )
+
+        # ---------------------------------------------------------
+        # Prepare waveform data for embedding in standalone HTML
+        # ---------------------------------------------------------
+
+        waveform_data = {}
+
+        for waveform_id, signals in custom_waveforms.items():
+            waveform_data[str(waveform_id)] = {}
+
+            for label, (x, y) in signals.items():
+                x = np.asarray(x, dtype=float).ravel()
+                y = np.asarray(y).ravel()
+
+                if len(x) != len(y):
+                    raise ValueError(
+                        f"Waveform {waveform_id!r}, signal {label!r}: "
+                        "x and y must have equal lengths."
+                    )
+
+                if not np.all(np.isfinite(x)):
+                    raise ValueError(
+                        f"Waveform {waveform_id!r}, signal {label!r}: "
+                        "x contains non-finite values."
+                    )
+
+                if not np.all(np.isfinite(y)):
+                    raise ValueError(
+                        f"Waveform {waveform_id!r}, signal {label!r}: "
+                        "y contains non-finite values."
+                    )
+
+                # Encode complex samples as [real, imag] pairs so that
+                # the waveform data can be serialised to JSON.
+                if np.iscomplexobj(y):
+                    y_serialised = [
+                        [float(v.real), float(v.imag)]
+                        for v in y
+                    ]
+                else:
+                    y_serialised = [float(v) for v in y]
+
+                waveform_data[str(waveform_id)][str(label)] = {
+                    "x": [float(v) for v in x],
+                    "y": y_serialised,
+                }
+
+        # ---------------------------------------------------------
+        # Create one subplot per unique signal label
+        # ---------------------------------------------------------
+
+        all_signal_labels = list(dict.fromkeys(
+            label
+            for signals in waveform_data.values()
+            for label in signals
+        ))
+
+        # All subplots share this range, so zooming and panning
+        # one subplot synchronises the time axis of every subplot.
+        waveform_x_range = bokeh.models.Range1d(0, 1)
+
+        waveform_plots = {}
+        waveform_sources = {}
+        waveform_renderers = {}
+
+        for label in all_signal_labels:
+            wheel_zoom = bokeh.models.WheelZoomTool(
+                dimensions="width",
+                modifiers={"ctrl": True},
+            )
+
+            signal_plot = bokeh.plotting.figure(
+                width=1000,
+                height=150,
+                title=None,
+                x_axis_label=None,
+                x_range=waveform_x_range,
+                tools="",
+                active_scroll=wheel_zoom,
+                sizing_mode="stretch_width",
+            )
+
+            signal_plot.yaxis.axis_label = label
+            signal_plot.yaxis.ticker = bokeh.models.BasicTicker()
+            signal_plot.yaxis.major_label_overrides = {}
+
+            signal_plot.ygrid.grid_line_color = "#dddddd"
+            signal_plot.xgrid.grid_line_color = "#eeeeee"
+
+            # Hide the x-axis on all but the last subplot.
+            signal_plot.xaxis.visible = False
+
+            signal_plot.add_tools(
+                wheel_zoom,
+                bokeh.models.PanTool(dimensions="width"),
+                bokeh.models.ResetTool(),
+            )
+
+
+            # Real component: black for real-valued signals,
+            # red for complex-valued signals.
+            source_real = bokeh.models.ColumnDataSource(
+                data={"x": [], "y": []}
+            )
+
+            renderer_real = signal_plot.line(
+                x="x",
+                y="y",
+                source=source_real,
+                line_width=2,
+                color="black",
+                visible=False,
+            )
+
+            # Imaginary component: shown only for complex signals.
+            source_imag = bokeh.models.ColumnDataSource(
+                data={"x": [], "y": []}
+            )
+
+            renderer_imag = signal_plot.line(
+                x="x",
+                y="y",
+                source=source_imag,
+                line_width=2,
+                color="blue",
+                visible=False,
+            )
+
+            waveform_plots[label] = signal_plot
+
+            waveform_sources[label] = {
+                "real": source_real,
+                "imag": source_imag,
+            }
+
+            waveform_renderers[label] = {
+                "real": renderer_real,
+                "imag": renderer_imag,
+            }
+
+        # Show time labels only on the bottom subplot.
+        if all_signal_labels:
+            waveform_plots[all_signal_labels[-1]].xaxis.visible = True
+            waveform_plots[all_signal_labels[-1]].xaxis.axis_label = "Time"
+
+        # Assemble the waveform subplots into one panel.
+        waveform_plot = bokeh.layouts.column(
+            *[waveform_plots[label] for label in all_signal_labels],
+            sizing_mode="stretch_width",
+            visible=False,
+        )
+
+        # ---------------------------------------------------------
+        # Click callback
+        # ---------------------------------------------------------
+
+        callback_code = """
+            const x = cb_obj.x;
+            const y = cb_obj.y;
+
+            // Find the rectangle containing the click.
+            function find_gate(source, is_two_qubit) {
+                const d = source.data;
+
+                for (let i = 0; i < source.get_length(); i++) {
+                    const left = d.centre[i] - d.duration[i] / 2;
+                    const right = d.centre[i] + d.duration[i] / 2;
+                    const gate_y = d.qubits[i];
+
+                    if (
+                        x >= left && x <= right &&
+                        Math.abs(y - gate_y) <= 0.4
+                    ) {
+                        return {
+                            source: source,
+                            index: i,
+                            is_two_qubit: is_two_qubit
+                        };
+                    }
+                }
+
+                return null;
+            }
+
+            let hit = find_gate(source_1q, false);
+
+            if (hit === null) {
+                hit = find_gate(source_2q, true);
+            }
+
+            // Clicking outside a gate closes both panels.
+            if (hit === null) {
+                detail_panel.visible = false;
+                detail_panel.text = "";
+                detail_panel.tags = [];
+
+                waveform_plot.visible = false;
+                return;
+            }
+
+            const d = hit.source.data;
+            const i = hit.index;
+
+            const gate_id =
+                (hit.is_two_qubit ? "2q-" : "1q-") + i;
+
+            // Clicking the currently selected gate toggles it off.
+            if (
+                detail_panel.visible &&
+                detail_panel.tags &&
+                detail_panel.tags[0] === gate_id
+            ) {
+                detail_panel.visible = false;
+                detail_panel.text = "";
+                detail_panel.tags = [];
+
+                waveform_plot.visible = false;
+                return;
+            }
+
+            const gate_type = d.gate_type[i];
+            const operation = d.operation[i];
+            const qubit = d.qubits[i];
+            const start = d.start_time[i];
+            const end = d.end_time[i];
+            const duration = d.duration[i];
+
+            // Update metadata.
+            detail_panel.text = `
+                <h3>${gate_type}</h3>
+                <p>
+                    <b>Qubit:</b> ${qubit}<br>
+                    <b>Start:</b> ${start}<br>
+                    <b>End:</b> ${end}<br>
+                    <b>Duration:</b> ${duration}
+                </p>
+            `;
+
+            detail_panel.tags = [gate_id];
+            detail_panel.visible = true;
+
+            // Only custom waveform gates have waveform data.
+            if (operation !== "W") {
+                waveform_plot.visible = false;
+                return;
+            }
+
+            // The waveform ID is the first token in gate_type.
+            const waveform_id = String(gate_type).trim().split(/\\s+/)[0];
+            const signals = all_waveforms[waveform_id];
+
+            if (!signals) {
+                waveform_plot.visible = false;
+                return;
+            }
+
+            const labels = Object.keys(signals);
+
+            if (labels.length === 0) {
+                waveform_plot.visible = false;
+                return;
+            }
+
+            // Hide every signal subplot and both of its renderers.
+            for (const label of Object.keys(waveform_plots)) {
+                waveform_plots[label].visible = false;
+
+                waveform_renderers[label].real.visible = false;
+                waveform_renderers[label].imag.visible = false;
+            }
+
+            let xmin = Infinity;
+            let xmax = -Infinity;
+
+            // Update the subplots for this waveform.
+            for (let j = 0; j < labels.length; j++) {
+                const label = labels[j];
+
+                if (!(label in waveform_plots)) {
+                    continue;
+                }
+
+                const signal = signals[label];
+                const x_values = signal.x;
+                const y_values = signal.y;
+
+                // Complex values are encoded as [real, imag].
+                const is_complex =
+                    y_values.length > 0 &&
+                    Array.isArray(y_values[0]);
+
+                let y_real;
+                let y_imag;
+
+                if (is_complex) {
+                    y_real = y_values.map(v => v[0]);
+                    y_imag = y_values.map(v => v[1]);
+                } else {
+                    y_real = y_values;
+                    y_imag = [];
+                }
+
+                // Update real component.
+                const source_real = waveform_sources[label].real;
+                const renderer_real = waveform_renderers[label].real;
+
+                source_real.data = {
+                    x: x_values,
+                    y: y_real
+                };
+
+                source_real.change.emit();
+
+                renderer_real.glyph.line_color =
+                    is_complex ? "red" : "black";
+
+                renderer_real.visible = true;
+
+                // Update imaginary component when applicable.
+                const source_imag = waveform_sources[label].imag;
+                const renderer_imag = waveform_renderers[label].imag;
+
+                if (is_complex) {
+                    source_imag.data = {
+                        x: x_values,
+                        y: y_imag
+                    };
+
+                    source_imag.change.emit();
+                    renderer_imag.visible = true;
+                } else {
+                    renderer_imag.visible = false;
+                }
+
+                waveform_plots[label].visible = true;
+
+                if (x_values.length > 0) {
+                    xmin = Math.min(xmin, Math.min(...x_values));
+                    xmax = Math.max(xmax, Math.max(...x_values));
+                }
+            }
+
+            // All subplots use the same time range.
+            if (xmin !== Infinity) {
+                if (xmin === xmax) {
+                    xmax = xmin + 1;
+                }
+
+                waveform_x_range.start = xmin;
+                waveform_x_range.end = xmax;
+            }
+
+            waveform_plot.visible = true;
+        """
+
+        # Embed waveform data in the standalone HTML.
+        callback_code = (
+            "const all_waveforms = "
+            + json.dumps(waveform_data)
+            + ";\n"
+            + callback_code
+        )
+
+        callback = bokeh.models.CustomJS(
+            args={
+                "source_1q": source_1q,
+                "source_2q": source_2q,
+                "detail_panel": detail_panel,
+                "waveform_plot": waveform_plot,
+                "waveform_x_range": waveform_x_range,
+                "waveform_plots": waveform_plots,
+                "waveform_sources": waveform_sources,
+                "waveform_renderers": waveform_renderers,
+            },
+            code=callback_code,
+        )
+
+        # Listen for clicks on the schedule.
+        p.js_on_event(bokeh.events.Tap, callback)
+
+        # ---------------------------------------------------------
+        # Save standalone HTML
+        # ---------------------------------------------------------
+
+        layout = bokeh.layouts.column(
+            p,
+            detail_panel,
+            waveform_plot,
+            sizing_mode="stretch_width",
+        )
+
+        bokeh.io.save(layout, output_file_path)
+
+        return repetition_time
+
 
     def check_ZI_compatibility(self, timing_schedule, qasm_qubit_params:ScheduleParametersBase, **kwargs):
         #Perform simple checks before compilation
@@ -1265,10 +1803,10 @@ class ParserOpenQASM:
                 return 2**16
         elif acq_mode == 'discrimination':
             if avg_mode == 'singleshotcounts':
-                assert len(leTableMeas) <= 2**16, f"Cannot take this many measurements in a single cycle of acquisition ({len(leTableMeas)} samples cannot fit in 64k)."
-                return int(2**16 / len(leTableMeas))
+                assert len(leTableMeas) <= 2**19, f"Cannot take this many measurements in a single cycle of acquisition ({len(leTableMeas)} samples cannot fit in memory of size 2^19)."
+                return int(2**19 / len(leTableMeas))
             else:
-                return 2**16
+                return 2**16    #TODO: Check this?!
         else:
             return 2**16
 

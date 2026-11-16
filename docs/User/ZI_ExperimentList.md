@@ -959,14 +959,14 @@ It accepts a list of qubit IDs and processes each one in turn within
 The remaining kwargs behave exactly as in `ExpZIqubit` — see `ExpZIRabi`'s
 documentation for the full breakdown of `use_cal_traces`, `transition`,
 `ZI_plot`, `show_pulse_sheet`, and how unmatched kwargs are forwarded into
-the `lifetime_measurement` `experiment_workflow` call. Unlike `ExpZIRamsey`,
+the [`lifetime_measurement`](https://docs.zhinst.com/labone_q_user_manual/applications_library/reference/experiments/lifetime_measurement.html) `experiment_workflow` call. Unlike `ExpZIRamsey`,
 there is no `detunings` requirement here.
 
 #### Example snippet
 ```python
 from sqdtoolz.Experiments.Experimental.ExpZIT1 import ExpZIT1
 
-exp = ExpZIT1('T1_Q0', lab.CONFIG('ZI'), lab.HAL('QPU'), ['Q0', 'Q1', 'Q2'], update=False)
+exp = ExpZIT1('T1_Q0', lab.CONFIG('ZI'), lab.HAL('QPU'), ['Q0'], delays=[np.linspace(0, 350e-6, 25)])
 lab.run_single(exp)
 ```
 

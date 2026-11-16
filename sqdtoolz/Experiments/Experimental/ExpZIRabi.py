@@ -17,7 +17,8 @@ class ExpZIRabi(ExpZIqubit):
                 print(f"Warning: Magnitude of 'DriveGEAmplitudeX' > 1 ({hal_QPU.get_qubit_obj(q).DriveGEAmplitudeX}), setting to 1.")
                 hal_QPU.get_qubit_obj(q).DriveGEAmplitudeX = 1
                 hal_QPU.get_qubit_obj(q).DriveGEAmplitudeXon2 = 0.5
-
+        self._hal_QPU = hal_QPU
+        self._transition = transition
         kwargs['amplitudes'] = kwargs.pop('amplitudes', [np.linspace(0, 1, 25)]*len(np.asarray(qubit_ids)))
 
         super().__init__(name, expt_config, amplitude_rabi, hal_QPU, qubit_ids, **kwargs)
@@ -40,6 +41,10 @@ class ExpZIRabi(ExpZIqubit):
                 #
                 fig, axs = plt.subplots(ncols=2, gridspec_kw={'width_ratios':[2,1]})
                 fig.set_figheight(5); fig.set_figwidth(15)
+                if self._transition.lower() == 'ge':
+                    fig.suptitle(f"{qubit_dataset} (ge) - Amplitude Rabi ({self._hal_QPU.get_qubit_obj(qubit_dataset).DriveGETime * 1e9:.0f} ns drive)")
+                elif self._transition.lower() == 'ef':
+                    fig.suptitle(f"{qubit_dataset} (ef) - Amplitude Rabi ({self._hal_QPU.get_qubit_obj(qubit_dataset).DriveEFTime * 1e9:.0f} ns drive)")
                 data_y = dnorm.normalise_data(arr, ax=axs[1])
                 dpkt = dfit.get_fitted_plot(data_x, data_y, 'Drive Amplitude', 'IQ Amplitude', dontplot=True)
                 axs[1].legend([x for x in self._transition])

@@ -44,17 +44,18 @@ class ExpZIDispersive(ExpZIqubit):
                 g_data_y, e_data_y  = np.sqrt(g_arr[:,self._iq_indices[0]]**2 + g_arr[:,self._iq_indices[1]]**2),np.sqrt(e_arr[:,self._iq_indices[0]]**2 + e_arr[:,self._iq_indices[1]]**2)
                 #
                 pwr = self._hal_QPU.get_qubit_obj(qubit).ReadoutLineAttenuation_dB
-                g_dpkt = ResonatorPowerSweep.single_circlefit(g_data_x, g_data_i, g_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
-                e_dpkt = ResonatorPowerSweep.single_circlefit(e_data_x, e_data_i, e_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
                 #
                 if self._fit_type == "Circlefit":
+                    g_dpkt = ResonatorPowerSweep.single_circlefit(g_data_x, g_data_i, g_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
+                    e_dpkt = ResonatorPowerSweep.single_circlefit(e_data_x, e_data_i, e_data_q, power_dBm=pwr, dont_plot=True, pass_fits=True)
                     if e_dpkt and g_dpkt:
                         chi = (e_dpkt['fr'] - g_dpkt['fr'])/2
                         target_f = e_dpkt['fr'] + chi
                     else:
                         chi = 0
                         target_f = None
-                        print("Fit failed, so chi was not updated.")
+                        print("Circlefit failed, falling back to minimum.")
+                        self._fit_type == "Minimum"
                 elif self._fit_type == "Minimum":
                     g_min_f = g_data_x[np.argmin(g_data_y)]
                     e_min_f = e_data_x[np.argmin(e_data_y)]
@@ -86,19 +87,20 @@ class ExpZIDispersive(ExpZIqubit):
                 if not self._dont_plot:
                     fig, ax = plt.subplots()
                     fig.set_figwidth(15)
-                    ax.plot(g_data_x*1e-9, g_data_y, 'x', label=f"g ({g_dpkt['fr']*1e-9:.4f} GHz)", c='tab:blue')
-                    ax.plot(e_data_x*1e-9, e_data_y, 'x', label=f"e ({e_dpkt['fr']*1e-9:.4f} GHz)", c='tab:orange')                
-                    if e_dpkt and g_dpkt:
-                        ax.plot(g_data_x*1e-9, np.absolute(g_dpkt['fit_data']), c='tab:blue', alpha=1)
-                        ax.plot(e_data_x*1e-9, np.absolute(e_dpkt['fit_data']), c='tab:orange', alpha=1)
-                        if self._fit_type == 'Circlefit':
-                            ax.axvline(g_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:blue')
-                            ax.axvline(e_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:orange')
-                    if self._fit_type == "Minimum":
+                    ax.plot(g_data_x*1e-9, g_data_y, 'x', c='tab:blue')
+                    ax.plot(e_data_x*1e-9, e_data_y, 'x', c='tab:orange')                
+                    if self._fit_type=='Circlefit':
+                        if e_dpkt and g_dpkt:
+                            ax.plot(g_data_x*1e-9, np.absolute(g_dpkt['fit_data']), label=f"g ({g_dpkt['fr']*1e-9:.6f} GHz)", c='tab:blue', alpha=1)
+                            ax.plot(e_data_x*1e-9, np.absolute(e_dpkt['fit_data']), label=f"e ({e_dpkt['fr']*1e-9:.6f} GHz)", c='tab:orange', alpha=1)
+                            if self._fit_type == 'Circlefit':
+                                ax.axvline(g_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:blue')
+                                ax.axvline(e_dpkt['fr']*1e-9, lw=2, ls='dashed', alpha=1, c='tab:orange')
+                    elif self._fit_type == "Minimum":
                         ax.axvline(g_min_f*1e-9, lw=2, ls='dashed', c='tab:blue', alpha=1)
                         ax.axvline(e_min_f*1e-9, lw=2, ls='dashed', c='tab:orange', alpha=1)
                     if chi != 0:
-                        ax.set_title(f"{qubit} dispersive shift: " + r"$\chi_{ge}=$"+f"{chi*1e-6:.3f} MHz")
+                        ax.set_title(f"{qubit} dispersive shift: " + r"$\chi_{ge}=$"+f"{chi*1e-6:.6f} MHz")
                     else:
                         ax.set_title(f"{qubit}")
                     ax.legend()

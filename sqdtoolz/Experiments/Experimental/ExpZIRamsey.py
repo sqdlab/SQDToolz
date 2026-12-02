@@ -35,6 +35,7 @@ class ExpZIRamsey(ExpZIqubit):
                 #
                 fig, axs = plt.subplots(ncols=2, gridspec_kw={'width_ratios':[2,1]})
                 fig.set_figheight(5); fig.set_figwidth(15)
+                # fig.suptitle(f"{qubit_dataset} ({self._transition}) - Ramsey")
                 data_y = dnorm.normalise_data(arr, ax=axs[1])
                 dpkt = dfit.get_fitted_plot(data_x, data_y, 'Drive Amplitude', 'IQ Amplitude', dontplot=True)
                 axs[1].legend([x for x in self._transition])
@@ -42,7 +43,7 @@ class ExpZIRamsey(ExpZIqubit):
                 data_y = np.sqrt(arr[:,0]**2 + arr[:,1]**2)
                 dpkt = dfit.get_fitted_plot(data_x, data_y, 'Drive Amplitude', 'IQ Amplitude', dontplot=True)
 
-            dpkt['fit_data'] = {'amplitude': dpkt['fit_data'], 'amplitude_raw': data_y, 'T2*': 1.0/dpkt['decay_rate'], 'frequency': dpkt['frequency'], 'transition':self._transition}
+            dpkt['fit_data'] = {'amplitude': dpkt['fit_data'], 'amplitude_raw': data_y, 'T2*': 1.0/dpkt['decay_rate'], 'frequency': dpkt['frequency'], 'transition':self._transition, 'set_detuning': self._detunings[ind_qubit]}
 
             if self._normalise_data:
                 ExpZIRamsey.plot_fitted_results(axs[0], data_x, data_y, qubit_dataset, dpkt['fit_data'], self._normalise_data)
@@ -77,7 +78,7 @@ class ExpZIRamsey(ExpZIqubit):
         ax.plot(data_x/norm_fac, data_y, 'kx')
         ax.plot(data_x/norm_fac, fitted_results['amplitude'], 'r-')
         ax.set_xlabel(f'Wait Times ({norm_prefix}s)')
-        ax.set_title(f"{q}: {cur_transition}-$T_2^*=${Miscellaneous.get_units(fitted_results['T2*'],4)}s")
+        ax.set_title(f"{q} ({cur_transition}) - $T_2^*=${Miscellaneous.get_units(fitted_results['T2*'],4)}s (set $\Delta=${fitted_results['set_detuning']*1e-6:.3f} MHz, fit $\Delta=${fitted_results['frequency']*1e-6:.3f} MHz)")
 
     def update_qubits(self, assume_detuned_above=True, t2_only=False):
         assert len(self._fit_vals) > 0, "Must run Ramsey Experiment before qubits can be updated."

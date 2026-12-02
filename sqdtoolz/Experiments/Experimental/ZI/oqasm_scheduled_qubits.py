@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
     from laboneq_applications.typing import QuantumElements, QubitSweepPoints
 
-
+from laboneq.simple import SweepParameter
 import numpy as np
 
 @workflow.workflow(name="oqasm_scheduled_qubits")
@@ -66,6 +66,7 @@ def experiment_workflow(
     qubits: QuantumElements | list[str] | str,
     openqasm_schedule,
     coordinate_system: str = 'RH',
+    num_repeat: int = 1,
     avail_aux_lines:dict = {},
     # TODO: Update the type hint for the temporary_parameters argument when the new
     # qubit class is available. Same for other experiment workflows.
@@ -100,6 +101,8 @@ def experiment_workflow(
             The openqasm3-based schedule given by ParseOpenQASM.create_schedule
         coordinate_system:
             Coordinate system to use for x, y and z axes - either LH or RH for left/right handed.
+        num_repeat:
+            Number of times to repeat the set (i.e. after NumRepetitions) using chunking
         temporary_parameters:
             The temporary parameters with which to update the quantum elements and
             topology edges. For quantum elements, the dictionary key is the quantum
@@ -124,6 +127,7 @@ def experiment_workflow(
         qubits,
         openqasm_schedule,
         coordinate_system,
+        num_repeat,
         avail_aux_lines
         # quarter_time=quarter_time,
     )
@@ -144,6 +148,7 @@ def create_experiment(
     qubits: QuantumElements,
     openqasm_schedule,
     coordinate_system: str = 'RH',
+    num_repeat: int = 1,
     avail_aux_lines:dict = {},
     options: TuneupExperimentOptions | None = None,
 ) -> Experiment:
@@ -159,6 +164,8 @@ def create_experiment(
             The openqasm3-based schedule given by ParseOpenQASM.create_schedule
         coordinate_system:
             Coordinate system to use for x, y and z axes - either LH or RH for left/right handed.
+        num_repeat:
+            Number of times to repeat the set (i.e. after NumRepetitions) using chunking
         options:
             The options for building the experiment.
             See [TuneupExperimentOptions] and [BaseExperimentOptions] for
@@ -190,6 +197,7 @@ def create_experiment(
             "with calibration traces because the calibration traces are added "
             "outside the sweep."
         )
+    assert num_repeat > 0, "Cannot set num_repeat to be non-positive."
 
     #Process custom pulses (if any)
     #For readout pulses, there is a restriction on the SHFQC that it can only be of one shape throughout the entire experiment run.
@@ -323,30 +331,11 @@ def create_experiment(
     # We will fix the length of the measure section to the longest section among
     # the qubits to allow the qubits to have different readout and/or
     # integration lengths.
-    max_measure_section_length = qpu.measure_section_length(qubits)
     qop = qpu.quantum_operations
-    with dsl.acquire_loop_rt(
-        count=opts.count,
-        averaging_mode=opts.averaging_mode,
-        acquisition_type=opts.acquisition_type,
-        repetition_mode=opts.repetition_mode,
-        repetition_time=opts.repetition_time,
-        reset_oscillator_phase=opts.reset_oscillator_phase,
-    ):
-        ###################
-        # with dsl.section(name="init"):
-        #     init_section_uid = dsl.active_section().uid
-        #     if opts.active_reset:
-        #         qop.active_reset(
-        #             qubits,
-        #             active_reset_states=opts.active_reset_states,
-        #             number_resets=opts.active_reset_repetitions,
-        #             measure_section_length=max_measure_section_length,
-        #         )
-        #     else:
-        #         for q in qubits:
-        #             qop.passive_reset(q)
-        ###################
+    if num_repeat > 1:
+        outer_nt_param = SweepParameter(uid="outer_nt", values=np.arange(num_repeat))
+
+    def exec_repetition():
         le_UIDs = []
         with dsl.section(name="Main"):
             for m,cur_section in enumerate(openqasm_schedule['commands']):
@@ -401,14 +390,16 @@ def create_experiment(
                                 qop.passive_reset(cur_qubit)
                 pass
 
-        # for q in qubits:
-        #     qop.passive_reset(q)
-        # if opts.use_cal_traces:
-        #     qop.calibration_traces.omit_section(
-        #         qubits=qubits,
-        #         states=opts.cal_states,
-        #         active_reset=opts.active_reset,
-        #         active_reset_states=opts.active_reset_states,
-        #         active_reset_repetitions=opts.active_reset_repetitions,
-        #         measure_section_length=max_measure_section_length,
-        #     )
+    with dsl.acquire_loop_rt(
+        count=opts.count,
+        averaging_mode=opts.averaging_mode,
+        acquisition_type=opts.acquisition_type,
+        repetition_mode=opts.repetition_mode,
+        repetition_time=opts.repetition_time,
+        reset_oscillator_phase=opts.reset_oscillator_phase,
+    ):
+        if num_repeat > 1:
+            with dsl.sweep(uid="outer_nt_sweep", parameter=outer_nt_param, chunk_count=num_repeat):
+                exec_repetition()
+        else:
+            exec_repetition()

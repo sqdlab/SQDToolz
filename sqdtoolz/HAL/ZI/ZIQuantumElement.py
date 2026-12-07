@@ -91,7 +91,7 @@ class ZIQuantumElement(HALbase, ZIbase):
         for cur_signal in config_dict['ZI_QuantumElementEx']:
             cur_signal_path = config_dict['ZI_QuantumElementEx'][cur_signal]
             ret_val.append( cur_signal_path.split('/')[0] )
-        return ret_val
+        return list(dict.fromkeys(ret_val))     #Get unique values in list...
 
     def get_ZI_parameters(self):
         return self._zi_qelem, self._zi_qops

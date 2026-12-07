@@ -57,7 +57,7 @@ class ScheduleParametersJSONConfigZI(ScheduleParametersBase):
         assert found, f"There is no 2-qubit coupling between physical qubits {qubit1_phys_index} and {qubit2_phys_index}"
         assert gate_type[0] == 'ctrl' and gate_type[1][0] == 'Z', "Only supporting CZ at the moment..."
         #
-        cur_signal_qubits = cur_cplr['qubits_involved']
+        cur_signal_qubits = list(dict.fromkeys(cur_cplr['qubits_involved']))    #In case there are repeated values in this list...
         cur_phys_qubits_signals = [next((m for m, item in enumerate(self.config_data['Qubits']) if item["Name"] == x), -1) for x in cur_signal_qubits]
         cur_phys_qubits_signals = [x for x in cur_phys_qubits_signals if x != qubit1_phys_index and x != qubit2_phys_index]
         #

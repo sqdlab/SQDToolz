@@ -54,7 +54,7 @@ The processor stages may process the data to produce a different dimensional arr
 The data packets may additionally hold other useful nuggets of information pertaining to their data type to give hints to the processors. For example, for frame-captured time-series data, the sample rate of the points is important when calculating the down-conversion sinusoids or performing appropriate filtering. Thus, under the key 'misc', one finds the key 'SampleRates' to help flag the channel sample-rates (that is, `acq_data['misc']['SampleRates']`). Note that this implies that the ACQ drivers must implement the following keys under 'misc' if returning frame-captured time-series data:
 
 - `SampleRates` - List of sample rates of every channel in the captured time-series data (mostly just the same sample rates repeated across each channel).
-
+- `TimeStamps`  - A numpy array that matches the shape of `data` that holds the time-stamp of every individual data-point.
 
 
 

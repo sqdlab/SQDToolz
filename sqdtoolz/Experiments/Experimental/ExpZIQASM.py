@@ -134,6 +134,7 @@ class ExpZIQASM(ExpZIqubit):
                 numRepetitions = self._expt_config._hal_ACQ.NumRepetitions
         else:
             kwargs['override_ACQ_params'] = {'AcquisitionMode':'DISCRIMINATION', 'AveragingOrder':'SweepBeforeAverage'}
+            numRepetitions = self._expt_config._hal_ACQ.NumRepetitions
 
         #Calculating time-stamp parameters
         #Real repetition time aligns to the measurement timing grid to ensure remaining repetitions align to timing grid...

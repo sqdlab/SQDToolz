@@ -1155,8 +1155,11 @@ class ParserOpenQASM:
             #The times are local to the pulse. Thus, the overall time needs to be offset from the previous pulse's last value...
             offsetted_list = []
             for x in cur_sequences[cur_line]:
-                offsetted_list.append((x[0]+cur_time, x[1]))
-                cur_time += x[0][-1]
+                if x[0].size == 0:  #It's a zero-time pulse...
+                    offsetted_list.append((x[0], x[1]))
+                else:
+                    offsetted_list.append((x[0]+cur_time, x[1]))
+                    cur_time += x[0][-1]
             cur_sequences[cur_line] = np.hstack(offsetted_list)
         return cur_sequences
 

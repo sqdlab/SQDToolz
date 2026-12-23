@@ -230,10 +230,7 @@ def create_experiment(
                             )
                         #####
                         case "sampled":
-                            if cur_pulse['waveform_var']['samples'].dtype == np.complex128:
-                                new_pulse = lbeqs.pulse_library.sampled_pulse_complex(uid=new_uid, samples=cur_pulse['waveform_var']['samples'])
-                            else:
-                                new_pulse = lbeqs.pulse_library.sampled_pulse_real(uid=new_uid, samples=cur_pulse['waveform_var']['samples'])
+                            new_pulse = lbeqs.pulse_library.sampled_pulse(uid=new_uid, samples=cur_pulse['waveform_var']['samples'])
                     found = False
                     cur_pulse['zi_pulse_params'] = {}
                     if not cur_pulse['frame_var'].line_id in ['aux', 'measure']:  #Measure pulses must each have their own pulse object...
